@@ -5,8 +5,12 @@
 //! panes, and talks to the page in messages: it sends commands and documents, and the page
 //! reports edits, the selection's formatting, headings and search results.
 
+mod default_app;
+mod heading_menu;
+mod heading_selection;
 mod keys;
 mod page;
+mod recent;
 mod settings;
 mod spelling;
 mod styles_box;
@@ -141,6 +145,10 @@ pub struct HeadingInfo {
 pub enum Command {
     New,
     Open,
+    /// File › Open recent, by index in the list.
+    OpenRecent(usize),
+    /// File › Open recent › Clear list.
+    ClearRecent,
     Save,
     SaveAs,
     /// File › Rename: rename the open file where it is.
@@ -198,10 +206,12 @@ pub enum DialogKind {
     Rename,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Pending {
     New,
     Open,
+    /// Open this file (File › Open recent).
+    OpenFile(PathBuf),
     Close,
 }
 
@@ -248,14 +258,22 @@ pub enum Msg {
     SplitterReleased,
     /// A choice in the ribbon chevron menu, by label (it may carry a check mark).
     RibbonLayout(String),
+    /// A choice in File › Open recent, by label.
+    OpenRecent(String),
     /// A choice in View › Theme.
     ThemeChosen(Option<usize>),
     /// The status bar zoom slider moved (its position, 0 to 100).
     ZoomSlider(f64),
     /// A percentage picked in the View tab's zoom box.
     ZoomPreset(Option<usize>),
-    /// Jump to a heading, at this page position.
-    Navigate(i32),
+    /// A click on a heading in the Navigation pane, by index: go to it, or with Ctrl or Shift,
+    /// select it.
+    HeadingClicked(usize),
+    /// The Navigation pane's menu was asked for on a heading.
+    HeadingMenu(heading_menu::Place),
+    /// A choice in that menu: the selected headings' new level, or `None` to make them
+    /// paragraphs.
+    HeadingLevel(Option<u8>),
     ExplorerTab(Option<String>),
     Query(String),
     Replacement(String),
@@ -265,6 +283,9 @@ pub enum Msg {
     /// The Spelling pane, by issue: go to it, pick a suggestion, change it, change every
     /// instance of the same misspelling, ignore it here, ignore the word everywhere.
     SpellGoTo(usize),
+    /// The misspellings in the page's prose, from the background check with this number (`Err`:
+    /// why there is none).
+    Spelled(u64, std::sync::Arc<Value>, Result<spelling::Found, String>),
     SpellChoose(usize, usize),
     SpellChange(usize),
     SpellChangeAll(usize),
@@ -293,6 +314,10 @@ pub enum Msg {
     CursorSpace(Option<usize>),
     /// Settings › Options › Paragraph font size, by index in `PARAGRAPH_SIZES`.
     ParagraphSize(Option<usize>),
+    /// Settings › Options › Default app for Markdown files: choose it in Windows Settings.
+    ChooseDefaultApp,
+    /// The pointer came to the Settings page, perhaps back from Windows Settings.
+    CheckDefaultApp,
 }
 
 /// What a copy of the page's content was asked for.
@@ -309,10 +334,18 @@ enum Purpose {
     ToVisual,
     /// Check its prose for spelling.
     Spelling,
+    /// Give these headings of the Markdown view (by index, with their text) a new level, or
+    /// make them paragraphs.
+    HeadingLevel {
+        headings: Vec<(usize, String)>,
+        level: Option<u8>,
+    },
 }
 
 /// The app's name, in the title bar and Settings › About.
 pub const APP_NAME: &str = "SharePoint Article Manager";
+/// The last entry in File › Open recent.
+pub const CLEAR_RECENT: &str = "Clear list";
 /// The version, from Cargo.toml.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The app's icon: Fluent UI's color "Book Database" (MIT), rendered from assets/app-icon.svg.
@@ -410,6 +443,10 @@ pub const QUOTE_STYLE: (&str, ParagraphKind) = ("Quote", ParagraphKind::Quote);
 
 pub struct Editor {
     path: Option<PathBuf>,
+    /// The files opened or saved lately, newest first.
+    recent: Vec<PathBuf>,
+    /// Markdown files open in this app, as last checked.
+    is_default_app: bool,
     properties: Properties,
     /// The WebView2 the page runs in, and the channel to it.
     pub(super) web: ElementRef<WebView2>,
@@ -452,6 +489,14 @@ pub struct Editor {
     headings: Vec<HeadingInfo>,
     /// Headings collapsed in the Navigation pane.
     collapsed: HashSet<OutlineKey>,
+    /// Headings selected in the Navigation pane, to change their style.
+    selected_headings: heading_selection::HeadingSelection,
+    /// The Navigation pane's list, what watches it for menu requests, and the menu last opened.
+    pub(super) headings_list: ElementRef<Grid>,
+    headings_hook: Rc<std::cell::RefCell<Option<heading_menu::Hook>>>,
+    heading_menu: Option<heading_menu::HeadingMenu>,
+    /// The page was asked to say when it is used (see `sync_page`).
+    page_watched: bool,
     /// Where the cursor is, for highlighting the current heading.
     caret: Option<i32>,
     explorer_tab: ExplorerTab,
@@ -464,11 +509,16 @@ pub struct Editor {
     /// A result was replaced: go to the next one when the new results come.
     advance_after_replace: bool,
     /// The Windows spell checker, created when the Spelling pane first opens.
-    spell_checker: Option<Rc<spelling::Checker>>,
+    speller: spelling::Speller,
+    /// The check under way: its number, and its task once the page has sent its prose.
+    spell_check: Option<(u64, Option<ComponentTask>)>,
+    last_spell_check: u64,
+    /// The Spelling tab was just opened: no results yet, and nothing is taken as known.
+    spelling_afresh: bool,
     /// Every misspelling in the page, and those shown in the Spelling pane (without what the
     /// user ignored), in page order.
     spelling_all: Vec<spelling::Issue>,
-    spelling: Vec<spelling::Issue>,
+    spelling: Rc<Vec<spelling::Issue>>,
     /// The suggestion picked for a misspelling, by its position.
     spelling_choice: HashMap<i32, usize>,
     /// Words the user chose to ignore everywhere, and single misspellings ignored where they
@@ -637,6 +687,8 @@ impl Component for Editor {
         });
         let mut editor = Self {
             path: None,
+            recent: recent::load(),
+            is_default_app: false,
             properties: Properties::None,
             web: ElementRef::new(),
             page: page::Page::default(),
@@ -674,6 +726,11 @@ impl Component for Editor {
             splitter: ElementRef::new(),
             headings: Vec::new(),
             collapsed: HashSet::new(),
+            selected_headings: Default::default(),
+            headings_list: ElementRef::new(),
+            headings_hook: Rc::default(),
+            heading_menu: None,
+            page_watched: false,
             caret: None,
             explorer_tab: ExplorerTab::Headings,
             query: String::new(),
@@ -683,9 +740,12 @@ impl Component for Editor {
             matches: Vec::new(),
             current_match: None,
             advance_after_replace: false,
-            spell_checker: None,
+            speller: Default::default(),
+            spell_check: None,
+            last_spell_check: 0,
+            spelling_afresh: true,
             spelling_all: Vec::new(),
-            spelling: Vec::new(),
+            spelling: Rc::default(),
             spelling_choice: HashMap::new(),
             ignored_words: HashSet::new(),
             ignored_once: HashSet::new(),
@@ -791,7 +851,7 @@ impl Editor {
             // Reactor reports a menu click by the item's label.
             Msg::StyleChosen(Some(index)) => {
                 if let Some(&(_, kind)) = STYLES.get(index)
-                    && kind != self.selection.kind
+                    && Some(kind) != self.shown_style()
                 {
                     self.run(Command::Kind(kind));
                 }
@@ -799,7 +859,11 @@ impl Editor {
             Msg::StyleChosen(None) => {}
             Msg::Tab(Some(text)) => {
                 self.tab = match text.as_str() {
-                    "File" => Tab::File,
+                    "File" => {
+                        // Other windows add to the list too.
+                        self.recent = recent::load();
+                        Tab::File
+                    }
                     "Insert" => Tab::Insert,
                     "View" => Tab::View,
                     "Help" => Tab::Help,
@@ -862,7 +926,16 @@ impl Editor {
                 self.window_width = size.width;
                 self.window_height = size.height;
             }
-            Msg::OpenSettings => self.settings = Some(SettingsCategory::Options),
+            Msg::OpenSettings => {
+                self.is_default_app = default_app::is_default();
+                self.settings = Some(SettingsCategory::Options);
+            }
+            Msg::CheckDefaultApp => self.is_default_app = default_app::is_default(),
+            Msg::ChooseDefaultApp => {
+                if let Err(error) = default_app::choose() {
+                    self.report(format!("The default app could not be set: {error}"));
+                }
+            }
             Msg::CloseSettings => {
                 self.settings = None;
                 self.focus_page();
@@ -872,6 +945,7 @@ impl Editor {
                     .iter()
                     .find(|(name, ..)| Some(*name) == tag.as_deref())
                 {
+                    self.is_default_app = default_app::is_default();
                     self.settings = Some(category);
                 }
             }
@@ -923,6 +997,18 @@ impl Editor {
                     self.ribbon_layout = layout;
                 }
             }
+            Msg::OpenRecent(label) => {
+                let index = self
+                    .recent
+                    .iter()
+                    .enumerate()
+                    .position(|(index, path)| recent::label(index, path) == label);
+                if let Some(index) = index {
+                    self.run(Command::OpenRecent(index));
+                } else if label == CLEAR_RECENT {
+                    self.run(Command::ClearRecent);
+                }
+            }
             Msg::ZoomSlider(position) => {
                 let zoom = slider_to_zoom(position);
                 // Ignore the slider echoing a zoom set elsewhere.
@@ -937,10 +1023,9 @@ impl Editor {
                 }
             }
             Msg::ZoomPreset(None) => {}
-            Msg::Navigate(position) => {
-                // A heading goes to the top of the window, as in Word, whatever is below it.
-                self.select(position, position, 0.0);
-            }
+            Msg::HeadingClicked(index) => self.click_heading(index),
+            Msg::HeadingMenu(place) => self.open_heading_menu(&place, context),
+            Msg::HeadingLevel(level) => self.set_heading_level(level),
             Msg::ExplorerTab(Some(text)) => {
                 self.explorer_tab = match text.as_str() {
                     "Find" => ExplorerTab::Find,
@@ -950,11 +1035,12 @@ impl Editor {
                 };
                 match self.explorer_tab {
                     ExplorerTab::Find | ExplorerTab::Replace => self.focus_search += 1,
-                    ExplorerTab::Spelling => self.check_spelling(),
+                    ExplorerTab::Spelling => self.open_spelling(),
                     ExplorerTab::Headings => {}
                 }
             }
             Msg::ExplorerTab(None) => {}
+            Msg::Spelled(check, blocks, result) => self.spelled(check, blocks, result, context),
             Msg::Query(text) => {
                 if text != self.query {
                     self.query = text;
@@ -1019,7 +1105,7 @@ impl Editor {
                 }
             }
             Msg::SpellApplyAll => {
-                let all = self.spelling.clone();
+                let all = Rc::clone(&self.spelling);
                 self.correct(&all);
             }
             Msg::GoToMatch(index) => {
@@ -1040,6 +1126,8 @@ impl Editor {
                 if !self.collapsed.remove(&key) {
                     self.collapsed.insert(key);
                 }
+                let visible = self.visible_headings();
+                self.selected_headings.keep_visible(&visible);
             }
         }
         self.sync_page();
@@ -1121,10 +1209,26 @@ impl Editor {
             self.sent_settings = Some(settings.clone());
             self.page.post(settings);
         }
+        // Headings are not left selected where that cannot be seen.
+        if !self.show_navigation || self.explorer_tab != ExplorerTab::Headings {
+            self.selected_headings.clear();
+        }
+        let selecting = !self.selected_headings.is_empty();
+        if selecting != self.page_watched {
+            self.page_watched = selecting;
+            self.page
+                .post(json!({ "type": "watchUse", "on": selecting }));
+        }
     }
 
     /// Gives the page keyboard focus, and the cursor in the page focus there.
     fn focus_page(&mut self) {
+        self.focus_web();
+        self.page.post(json!({ "type": "focus" }));
+    }
+
+    /// Gives the page keyboard focus, without scrolling to the cursor.
+    fn focus_web(&self) {
         _ = self.web.request_native_object(|result| {
             if let Ok(object) = result
                 && let Ok(element) = windows_core::Interface::cast::<crate::winui::IUIElement>(&object)
@@ -1132,7 +1236,6 @@ impl Editor {
                 _ = element.Focus(crate::winui::FocusState::Programmatic);
             }
         });
-        self.page.post(json!({ "type": "focus" }));
     }
 
     /// Asks the page for a copy of its content: its document (`doc`), the Markdown typed in
@@ -1173,10 +1276,12 @@ impl Editor {
                 }
             }
             "changed" => self.dirty = true,
+            // A click or typing in the page: styles are for the cursor again.
+            "used" => self.selected_headings.clear(),
             "state" => self.read_state(&message),
             "idle" => {
                 if let Some(outline) = message["outline"].as_array() {
-                    self.headings = outline
+                    let headings = outline
                         .iter()
                         .filter_map(|heading| {
                             Some(HeadingInfo {
@@ -1187,8 +1292,9 @@ impl Editor {
                             })
                         })
                         .collect();
+                    self.set_headings(headings);
                 } else if let Some(text) = message["source"].as_str() {
-                    self.headings = source_headings(text);
+                    self.set_headings(source_headings(text));
                 }
                 if self.show_navigation
                     && self.explorer_tab == ExplorerTab::Spelling
@@ -1198,7 +1304,7 @@ impl Editor {
                 }
             }
             "matches" => self.read_matches(&message),
-            "reply" => self.reply(&message),
+            "reply" => self.reply(message, context),
             "shortcut" => {
                 if let Some(shortcut) = message["name"].as_str().and_then(keys::page_shortcut) {
                     self.update_inner(Msg::AppShortcut(shortcut), context);
@@ -1270,9 +1376,11 @@ impl Editor {
     }
 
     /// A copy of the page's content, asked for with `request`.
-    fn reply(&mut self, message: &Value) {
-        let Some(purpose) = message["id"].as_u64().and_then(|id| self.requests.remove(&id))
-        else {
+    fn reply(&mut self, mut message: Value, context: &ComponentContext<Self>) {
+        let Some(id) = message["id"].as_u64() else {
+            return;
+        };
+        let Some(purpose) = self.requests.remove(&id) else {
             return;
         };
         match purpose {
@@ -1289,7 +1397,7 @@ impl Editor {
             }
             Purpose::ToSource => {
                 let markdown = self.markdown_of(&message["doc"]);
-                self.headings = source_headings(&markdown);
+                self.set_headings(source_headings(&markdown));
                 self.source_snapshot = Some(markdown.clone());
                 self.mode = Mode::Source;
                 self.selection = SelectionState::default();
@@ -1321,20 +1429,15 @@ impl Editor {
                 self.run_search();
                 self.advance_self_test();
             }
+            Purpose::HeadingLevel { headings, level } => {
+                let markdown = message["markdown"].as_str().unwrap_or_default();
+                self.set_source_level(markdown, &headings, level);
+            }
             Purpose::Spelling => {
-                let Some(checker) = self.spell_checker.clone() else {
-                    return;
-                };
-                match spelling::check_blocks(&checker, &message["blocks"]) {
-                    Ok(issues) => self.spelling_all = issues,
-                    Err(error) => {
-                        crate::log::log!("checking spelling failed: {error:?}");
-                        self.spelling_all.clear();
-                    }
-                }
-                self.filter_spelling();
-                if self.self_test.as_ref().is_some_and(|test| test.step == 4) {
-                    self.advance_self_test();
+                // If another request was sent since, its reply is the one to check.
+                if id == self.last_spell_check {
+                    let blocks = std::sync::Arc::new(message["blocks"].take());
+                    self.spell_round(blocks, self.spelling_afresh, context);
                 }
             }
         }
@@ -1440,10 +1543,13 @@ impl Editor {
         self.selected_text.clear();
         self.caret = None;
         self.headings.clear();
+        self.selected_headings.clear();
         self.matches.clear();
         self.current_match = None;
+        self.stop_spelling();
+        self.spelling_afresh = true;
         self.spelling_all.clear();
-        self.spelling.clear();
+        self.spelling = Rc::default();
         self.spelling_choice.clear();
         self.ignored_once.clear();
         self.dirty = false;
@@ -1458,6 +1564,12 @@ impl Editor {
         match command {
             Command::New => self.confirm_discard(Pending::New),
             Command::Open => self.confirm_discard(Pending::Open),
+            Command::OpenRecent(index) => {
+                if let Some(path) = self.recent.get(index).cloned() {
+                    self.confirm_discard(Pending::OpenFile(path));
+                }
+            }
+            Command::ClearRecent => self.recent = recent::clear(),
             Command::Save => self.save(false, None),
             Command::About => self.settings = Some(SettingsCategory::About),
             Command::OpenUrl(url) => open_url(url),
@@ -1516,7 +1628,7 @@ impl Editor {
                     self.explorer_tab = tab;
                     match tab {
                         ExplorerTab::Find | ExplorerTab::Replace => self.focus_search += 1,
-                        ExplorerTab::Spelling => self.check_spelling(),
+                        ExplorerTab::Spelling => self.open_spelling(),
                         ExplorerTab::Headings => {}
                     }
                 }
@@ -1541,6 +1653,13 @@ impl Editor {
                     _ => Block::Rule,
                 };
                 self.insert_block(block);
+            }
+            // The Styles box is for the headings selected in the Navigation pane, if any.
+            Command::Kind(ParagraphKind::Heading(level)) if !self.selected_headings.is_empty() => {
+                self.set_heading_level(Some(level));
+            }
+            Command::Kind(ParagraphKind::Normal) if !self.selected_headings.is_empty() => {
+                self.set_heading_level(None);
             }
             // Editing commands, for the visual page.
             command => {
@@ -1698,6 +1817,8 @@ impl Editor {
         match std::fs::rename(&path, &target) {
             Ok(()) => {
                 self.status = format!("Renamed to {}", file_name(&target));
+                recent::remove(&path);
+                self.remember_file(&target);
                 self.path = Some(target);
             }
             Err(error) => self.report(format!("The file could not be renamed: {error}")),
@@ -1724,7 +1845,7 @@ impl Editor {
             Pending::New => {
                 self.path = None;
                 self.load(Document::default());
-                self.status = "New page".into();
+                self.status = "New document".into();
             }
             Pending::Open => {
                 let picked = file_dialog()
@@ -1736,6 +1857,7 @@ impl Editor {
                     self.open_path(path);
                 }
             }
+            Pending::OpenFile(path) => self.open_path(path),
         }
     }
 
@@ -1745,9 +1867,26 @@ impl Editor {
                 let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
                 self.load(parse(text));
                 self.status = format!("Opened {}", file_name(&path));
+                self.problem = None;
+                self.remember_file(&path);
                 self.path = Some(path);
             }
-            Err(error) => self.report(format!("Could not open {}: {error}", path.display())),
+            Err(error) => {
+                // Moved or deleted: no use in the list. (One on a drive that is away stays.)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && path.parent().is_some_and(|folder| folder.exists())
+                {
+                    self.recent = recent::remove(&path);
+                }
+                self.report(format!("Could not open {}: {error}", path.display()));
+            }
+        }
+    }
+
+    /// Puts a file opened or saved at the top of File › Open recent (not in `KB_SELF_TEST`).
+    fn remember_file(&mut self, path: &std::path::Path) {
+        if self.self_test.is_none() {
+            self.recent = recent::add(path);
         }
     }
 
@@ -1783,6 +1922,7 @@ impl Editor {
                 self.dirty = false;
                 self.status = format!("Saved {} at {}", file_name(path), now());
                 self.problem = None;
+                self.remember_file(path);
                 self.path = Some(path.to_path_buf());
                 self.page.post(json!({ "type": "saved" }));
                 if self.self_test.is_some() {
@@ -1850,8 +1990,19 @@ impl Editor {
                 }
                 // KB_SELF_TEST_FIX: apply every first suggestion before saving.
                 if std::env::var_os("KB_SELF_TEST_FIX").is_some() {
-                    let all = self.spelling.clone();
+                    let all = Rc::clone(&self.spelling);
                     self.correct(&all);
+                }
+                // KB_SELF_TEST_LEVEL: give every heading this level (0: make it a paragraph), as
+                // the Navigation pane's menu does.
+                if let Some(level) = std::env::var("KB_SELF_TEST_LEVEL")
+                    .ok()
+                    .and_then(|level| level.parse::<u8>().ok())
+                {
+                    for index in 0..self.headings.len() {
+                        self.selected_headings.click(index, true, false, None, &[]);
+                    }
+                    self.set_heading_level((level > 0).then_some(level));
                 }
                 let what = if self.mode == Mode::Source { "markdown" } else { "doc" };
                 self.request(Purpose::Save { path: output, then: None }, what);
@@ -2004,6 +2155,11 @@ pub(crate) fn open_url(url: &str) {
         crate::log::log!("not opening {url}: not a web address");
         return;
     }
+    shell_open(url);
+}
+
+/// Has Windows open `target` in the program for it; whether that worked.
+fn shell_open(target: &str) -> bool {
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn ShellExecuteW(
@@ -2017,7 +2173,7 @@ pub(crate) fn open_url(url: &str) {
     }
     const SW_SHOWNORMAL: i32 = 1;
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (operation, file) = (wide("open"), wide(url));
+    let (operation, file) = (wide("open"), wide(target));
     // SAFETY: both strings are null-terminated and outlive the call; the rest may be null.
     let result = unsafe {
         ShellExecuteW(
@@ -2030,9 +2186,11 @@ pub(crate) fn open_url(url: &str) {
         )
     };
     // ShellExecute returns a value above 32 on success.
-    if result as usize <= 32 {
-        crate::log::log!("could not open {url}: ShellExecute returned {}", result as usize);
+    let opened = result as usize > 32;
+    if !opened {
+        crate::log::log!("could not open {target}: ShellExecute returned {}", result as usize);
     }
+    opened
 }
 
 impl Editor {
@@ -2072,28 +2230,274 @@ impl Editor {
         }
         entries
     }
+
+    /// The headings the Navigation pane shows, by index: those not under a collapsed one.
+    fn visible_headings(&self) -> Vec<usize> {
+        self.visible_entries(&self.outline())
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Takes the page's headings. While they are the same ones, perhaps at other levels, they
+    /// stay selected and collapsed; otherwise the selection ends.
+    fn set_headings(&mut self, headings: Vec<HeadingInfo>) {
+        let same = headings.len() == self.headings.len()
+            && headings
+                .iter()
+                .zip(&self.headings)
+                .all(|(new, old)| new.text == old.text);
+        if !same {
+            self.headings = headings;
+            self.selected_headings.clear();
+            return;
+        }
+        let releveled = headings
+            .iter()
+            .zip(&self.headings)
+            .any(|(new, old)| new.level != old.level);
+        let before = self.outline();
+        self.headings = headings;
+        if !releveled {
+            return;
+        }
+        let after = self.outline();
+        let collapsed: Vec<usize> = before
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| self.collapsed.remove(&entry.key))
+            .map(|(index, _)| index)
+            .collect();
+        self.collapsed
+            .extend(collapsed.into_iter().map(|index| after[index].key.clone()));
+        // A selected heading does not vanish under one that is collapsed.
+        for index in self.selected_headings.iter() {
+            let mut level = after[index].heading.level;
+            for above in after[..index].iter().rev() {
+                if above.heading.level < level {
+                    level = above.heading.level;
+                    self.collapsed.remove(&above.key);
+                }
+            }
+        }
+    }
+
+    /// A click on a heading in the Navigation pane.
+    fn click_heading(&mut self, index: usize) {
+        let Some(position) = self.headings.get(index).map(|heading| heading.position) else {
+            return;
+        };
+        let current = self.outline().iter().position(|entry| entry.current);
+        let visible = self.visible_headings();
+        let (ctrl, shift) = keys::selection_keys();
+        if self
+            .selected_headings
+            .click(index, ctrl, shift, current, &visible)
+        {
+            // A heading goes to the top of the window, as in Word, whatever is below it.
+            self.select(position, position, 0.0);
+        }
+    }
+
+    /// The level all the headings selected in the Navigation pane have, if it is the same.
+    fn selected_level(&self) -> Option<u8> {
+        let mut levels = self
+            .selected_headings
+            .iter()
+            .filter_map(|index| self.headings.get(index))
+            .map(|heading| heading.level);
+        let first = levels.next()?;
+        levels.all(|level| level == first).then_some(first)
+    }
+
+    /// The style the Styles box shows: that of the headings selected in the Navigation pane
+    /// (`None` if they differ), or else the one at the cursor.
+    fn shown_style(&self) -> Option<ParagraphKind> {
+        if self.selected_headings.is_empty() {
+            Some(self.selection.kind)
+        } else {
+            self.selected_level().map(ParagraphKind::Heading)
+        }
+    }
+
+    /// Opens the Navigation pane's menu on the heading it was asked for.
+    fn open_heading_menu(
+        &mut self,
+        place: &heading_menu::Place,
+        context: &ComponentContext<Self>,
+    ) {
+        // Reactor may use the list's element again for another tab.
+        if self.explorer_tab != ExplorerTab::Headings {
+            return;
+        }
+        let Some(&index) = self.visible_headings().get(place.row) else {
+            return;
+        };
+        self.selected_headings.menu(index);
+        match heading_menu::open(place, self.selected_level(), &context.sender()) {
+            Ok(menu) => self.heading_menu = Some(menu),
+            Err(error) => crate::log::log!("could not open the headings' menu: {error:?}"),
+        }
+    }
+
+    /// Gives the headings selected in the Navigation pane `level`, or makes them paragraphs, as
+    /// one edit.
+    fn set_heading_level(&mut self, level: Option<u8>) {
+        let chosen: Vec<(usize, HeadingInfo)> = self
+            .selected_headings
+            .iter()
+            .filter_map(|index| Some((index, self.headings.get(index)?.clone())))
+            .filter(|(_, heading)| level != Some(heading.level))
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        if self.mode == Mode::Source {
+            let headings = chosen
+                .into_iter()
+                .map(|(index, heading)| (index, heading.text))
+                .collect();
+            self.request(Purpose::HeadingLevel { headings, level }, "markdown");
+            return;
+        }
+        let headings: Vec<Value> = chosen
+            .iter()
+            // The page counts from the heading itself, not the start of its text.
+            .map(|(_, heading)| json!({ "pos": heading.position - 1, "text": heading.text }))
+            .collect();
+        self.page.post(json!({
+            "type": "command",
+            "name": "headingLevel",
+            "level": level,
+            "headings": headings,
+        }));
+        // So that Ctrl+Z undoes it.
+        self.focus_web();
+    }
+
+    /// Gives headings of the Markdown view, whose text is `markdown`, `level`, or makes them
+    /// paragraphs.
+    fn set_source_level(
+        &mut self,
+        markdown: &str,
+        chosen: &[(usize, String)],
+        level: Option<u8>,
+    ) {
+        if self.mode != Mode::Source {
+            return;
+        }
+        // The text may have changed since the headings were last read.
+        let now = source_headings(markdown);
+        let unchanged = chosen
+            .iter()
+            .all(|(index, text)| now.get(*index).is_some_and(|heading| heading.text == *text));
+        let indexes: Vec<usize> = chosen.iter().map(|(index, _)| *index).collect();
+        let changed = unchanged
+            .then(|| restyle_headings(markdown, &indexes, level))
+            .flatten();
+        match changed {
+            Some(markdown) => {
+                self.page
+                    .post(json!({ "type": "setSource", "markdown": markdown }));
+                self.focus_web();
+            }
+            None => self.report(
+                "Those headings could not be changed. Change them in the Markdown text instead."
+                    .into(),
+            ),
+        }
+    }
 }
 
 impl Editor {
+    /// The Spelling tab was opened: checks the whole page, with no results until then.
+    fn open_spelling(&mut self) {
+        self.spelling_afresh = true;
+        self.spelling_all.clear();
+        self.spelling = Rc::default();
+        self.check_spelling();
+    }
+
+    /// Drops the check under way, if any.
+    fn stop_spelling(&mut self) {
+        if let Some((_, Some(task))) = self.spell_check.take() {
+            task.cancel();
+        }
+    }
+
+    /// Checks `blocks`, the page's prose, in the background.
+    fn spell_round(
+        &mut self,
+        blocks: std::sync::Arc<Value>,
+        afresh: bool,
+        context: &ComponentContext<Self>,
+    ) {
+        let Some((check, task)) = &mut self.spell_check else {
+            return;
+        };
+        let (check, speller) = (*check, self.speller.clone());
+        *task = Some(context.spawn_background(move |token| {
+            let started = std::time::Instant::now();
+            let result = speller.check(&blocks, afresh, || token.is_cancelled());
+            crate::log::log!("spelling checked in {:?}", started.elapsed());
+            let result = match result {
+                Some(result) => result.map_err(|error| error.to_string()),
+                // Cancelled: this message is not delivered.
+                None => Err("cancelled".into()),
+            };
+            Msg::Spelled(check, blocks, result)
+        }));
+    }
+
+    /// Takes the results of a round of a background check, and starts the next one if there
+    /// are more suggestions to come.
+    fn spelled(
+        &mut self,
+        check: u64,
+        blocks: std::sync::Arc<Value>,
+        result: Result<spelling::Found, String>,
+        context: &ComponentContext<Self>,
+    ) {
+        if self.spell_check.as_ref().is_none_or(|(current, _)| *current != check) {
+            return;
+        }
+        self.spelling_afresh = false;
+        let mut more = false;
+        match result {
+            Ok(found) => {
+                more = found.more;
+                self.spelling_all = found.issues;
+            }
+            Err(error) => {
+                crate::log::log!("checking spelling failed: {error}");
+                self.report("Windows spell checking is not available.".into());
+                self.spelling_all.clear();
+            }
+        }
+        self.filter_spelling();
+        if more {
+            self.spell_round(blocks, false, context);
+            return;
+        }
+        self.spell_check = None;
+        if self.self_test.as_ref().is_some_and(|test| test.step == 4) {
+            self.advance_self_test();
+        }
+    }
+
     /// Asks the page for its prose and lists every misspelling in it for the Spelling pane,
     /// leaving out what the user ignored. Only the visual view is checked: Markdown syntax is
     /// not prose.
     fn check_spelling(&mut self) {
+        self.stop_spelling();
         if self.mode != Mode::Visual {
             self.spelling_all.clear();
-            self.spelling.clear();
+            self.spelling = Rc::default();
             return;
         }
-        if self.spell_checker.is_none() {
-            match spelling::Checker::new() {
-                Ok(checker) => self.spell_checker = Some(Rc::new(checker)),
-                Err(error) => {
-                    crate::log::log!("the spell checker is unavailable: {error:?}");
-                    self.report("Windows spell checking is not available.".into());
-                    return;
-                }
-            }
-        }
+        // Numbered as the request for the page's prose is.
+        self.last_spell_check = self.next_request;
+        self.spell_check = Some((self.last_spell_check, None));
         self.request(Purpose::Spelling, "blocks");
     }
 
@@ -2102,7 +2506,7 @@ impl Editor {
         let mut seen: HashMap<String, usize> = HashMap::new();
         let ignored_once = &self.ignored_once;
         let ignored_words = &self.ignored_words;
-        self.spelling = self
+        let shown = self
             .spelling_all
             .iter()
             .filter(|issue| {
@@ -2113,9 +2517,9 @@ impl Editor {
             })
             .cloned()
             .collect();
-        let issues = &self.spelling;
-        self.spelling_choice
-            .retain(|start, _| issues.iter().any(|issue| issue.start == *start));
+        self.spelling = Rc::new(shown);
+        let starts: HashSet<i32> = self.spelling.iter().map(|issue| issue.start).collect();
+        self.spelling_choice.retain(|start, _| starts.contains(start));
     }
 
     /// Identifies a misspelling across edits: its word, and which occurrence of that word in
@@ -2137,28 +2541,47 @@ impl Editor {
         issue.suggestions.get(choice).cloned()
     }
 
-    /// Replaces each misspelling with its chosen suggestion (one undo step), then checks the
-    /// page again. Misspellings without a suggestion are left alone.
+    /// Replaces each misspelling with its chosen suggestion (one undo step). Misspellings
+    /// without a suggestion are left alone. The pane shows the result at once; the page reports
+    /// the edit, and is then checked again.
     fn correct(&mut self, issues: &[spelling::Issue]) {
-        let changes: Vec<Value> = issues
-            .iter()
-            .filter_map(|issue| {
-                let replacement = self.chosen_suggestion(issue)?;
-                Some(json!([issue.start, issue.end, replacement]))
-            })
-            .collect();
+        let mut changes: Vec<(i32, i32, String)> = Vec::new();
+        // The page leaves alone a word that has changed since it was checked.
+        let mut messages: Vec<Value> = Vec::new();
+        for issue in issues {
+            if let Some(replacement) = self.chosen_suggestion(issue) {
+                messages.push(json!([issue.start, issue.end, replacement, issue.word]));
+                changes.push((issue.start, issue.end, replacement));
+            }
+        }
         let changed = changes.len();
         if changed == 0 {
             return;
         }
         self.page
-            .post(json!({ "type": "replace", "changes": changes }));
+            .post(json!({ "type": "replace", "changes": messages }));
+        self.stop_spelling();
+        let moved = |start: i32| -> i32 {
+            let by: i32 = changes
+                .iter()
+                .filter(|(at, ..)| *at < start)
+                .map(|(at, end, text)| text.encode_utf16().count() as i32 - (end - at))
+                .sum();
+            start + by
+        };
+        self.spelling_choice = self
+            .spelling_choice
+            .iter()
+            .filter(|(start, _)| !changes.iter().any(|(at, ..)| at == *start))
+            .map(|(start, choice)| (moved(*start), *choice))
+            .collect();
+        self.spelling_all = spelling::after_changes(&self.spelling_all, &changes);
+        self.filter_spelling();
         self.status = if changed == 1 {
             "Corrected 1 misspelling.".into()
         } else {
             format!("Corrected {changed} misspellings.")
         };
-        self.check_spelling();
     }
 
     /// Searches the page for the query; the results come back as a `matches` message.

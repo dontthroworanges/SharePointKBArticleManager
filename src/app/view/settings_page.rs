@@ -64,6 +64,25 @@ impl Editor {
         category_page(
             "Options",
             vec![
+                section("Files"),
+                card(
+                    "Default app for Markdown files",
+                    if self.is_default_app {
+                        "Markdown files (.md and .markdown) open in SharePoint Article Manager. \
+                         You can change this in Windows Settings."
+                    } else {
+                        "Opens Markdown files (.md and .markdown) in SharePoint Article Manager \
+                         from File Explorer. Windows asks you to confirm: on the page that opens, \
+                         choose this app for each file type."
+                    },
+                    Button::new()
+                        .on_click(context.message(Msg::ChooseDefaultApp))
+                        .content(TextBlock::new().text(if self.is_default_app {
+                            "Change default…"
+                        } else {
+                            "Set as default…"
+                        })),
+                ),
                 section("Document Editor"),
                 card(
                     "Always show the Document Editor",

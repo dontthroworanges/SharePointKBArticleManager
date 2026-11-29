@@ -13,8 +13,11 @@ The point of this application is to offer a simple, desktop based, Word-Like exp
 - Document canvas uses WebView2 for best speed and compatibility with SharePoint format (I tried to use all native WinUI controls and it was slow and glitchy. Just FYI). 
 - Visual and Markdown editors that follow the current published [SharePoint Markdown Syntax](https://support.microsoft.com/en-us/sharepoint/knowledge-base/create-edit-knowledge-base-manually)
 - Document Navigation based on Heading tags
+- Change the style of one or more headings from the Navigation pane
 - Find and Replace (One, All, Ignore One, Ignore All)
 - Windows native spell check
+- Open recent files from the File tab
+- Can be set as the default app for Markdown files (Settings)
 
 ## Planned Features
 These planned features have yet to be explorered so they may not be feasible to implement. 

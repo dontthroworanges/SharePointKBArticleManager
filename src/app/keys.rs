@@ -17,6 +17,11 @@ fn is_down(key: VirtualKey) -> bool {
     unsafe { GetKeyState(key.0) < 0 }
 }
 
+/// Whether Ctrl and Shift are down, for a click that selects.
+pub fn selection_keys() -> (bool, bool) {
+    (is_down(VirtualKey::Control), is_down(VirtualKey::Shift))
+}
+
 /// The + and - keys of the main keyboard, which VirtualKey does not name.
 const VK_OEM_PLUS: i32 = 0xBB;
 const VK_OEM_MINUS: i32 = 0xBD;

@@ -4,8 +4,16 @@
 //! at their positions, each paragraph goes to the checker (ISpellChecker, from the Windows
 //! spell checking API), and each misspelling is placed back in the page from the positions
 //! its text came with.
+//!
+//! Finding the misspellings is quick, but the checker takes milliseconds (for a badly garbled
+//! word, tens of them) to suggest corrections for each. So the page is checked on a background
+//! thread, each word is looked up once, paragraphs that have not changed are not checked again,
+//! and the misspellings are listed before all their suggestions are in.
 
 use crate::winui as native;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows_core::{HSTRING, Interface, PWSTR, Result};
 
 /// From spellcheck.h: what the checker suggests doing about a word.
@@ -15,15 +23,143 @@ const REPLACE: native::CORRECTIVE_ACTION = 2;
 const CLSCTX_INPROC_SERVER: u32 = 1;
 /// The most suggestions offered for one word, as in Word's Editor pane.
 const MAX_SUGGESTIONS: usize = 3;
+/// How long to look up suggestions before the results so far are shown.
+const ROUND: Duration = Duration::from_millis(500);
 
-pub struct Checker(native::ISpellChecker);
+struct Checker(native::ISpellChecker);
 
-/// A misspelled word in a piece of text, at UTF-16 offsets, with what could replace it.
+// SAFETY: the checker is made and used only in the multithreaded apartment (see `Speller`), whose
+// objects can be used from any of its threads.
+unsafe impl Send for Checker {}
+
+/// The checker and what it has found so far, shared with the background thread.
+#[derive(Clone, Default)]
+pub struct Speller(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    checker: Option<Checker>,
+    /// The suggestions for each misspelled word looked up so far.
+    suggestions: HashMap<String, Vec<String>>,
+    /// The misspellings in each paragraph of the page, by its text.
+    paragraphs: HashMap<String, Vec<Misspelling>>,
+}
+
+impl Speller {
+    /// Every misspelling in `blocks` (see `check_blocks`), with the suggestions there is time
+    /// for in this round. For a background thread; `None` if `cancelled` before it is done.
+    /// `afresh`: check every paragraph again, as a word may have been added to the dictionary.
+    pub fn check(
+        &self,
+        blocks: &serde_json::Value,
+        afresh: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Result<Found>> {
+        // One check at a time: one that was cancelled stops at its next paragraph or word.
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cancelled() {
+            return None;
+        }
+        if afresh {
+            state.paragraphs.clear();
+        }
+        let state = &mut *state;
+        if state.checker.is_none() {
+            match multithreaded().and_then(|()| Checker::new()) {
+                Ok(checker) => state.checker = Some(checker),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        let checker = state.checker.as_ref()?;
+        let mut checked = HashMap::new();
+        let mut stopped = false;
+        let issues = check_blocks(blocks, |text| {
+            let mut found = state.paragraphs.get(text).cloned();
+            if found.is_none() {
+                found = Some(checker.check(text)?);
+            }
+            if cancelled() {
+                stopped = true;
+            }
+            if let Some(found) = &found {
+                // Kept even if this check is cancelled, for the next one.
+                state.paragraphs.insert(text.to_string(), found.clone());
+                checked.insert(text.to_string(), found.clone());
+            }
+            Ok(found.filter(|_| !stopped))
+        });
+        let mut issues = match issues {
+            Ok(Some(issues)) => issues,
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error)),
+        };
+        // Paragraphs no longer in the page are forgotten.
+        state.paragraphs = checked;
+        // The list comes first: no suggestions are looked up in an opening round.
+        let deadline = Instant::now() + if afresh { Duration::ZERO } else { ROUND };
+        let mut more = false;
+        for issue in &mut issues {
+            if cancelled() {
+                return None;
+            }
+            if !state.suggestions.contains_key(&issue.word) {
+                if Instant::now() >= deadline {
+                    more = true;
+                    issue.pending = true;
+                    continue;
+                }
+                match checker.suggest(&issue.word) {
+                    Ok(suggestions) => state.suggestions.insert(issue.word.clone(), suggestions),
+                    Err(error) => return Some(Err(error)),
+                };
+            }
+            for suggestion in &state.suggestions[&issue.word] {
+                if issue.suggestions.len() == MAX_SUGGESTIONS {
+                    break;
+                }
+                if !issue.suggestions.contains(suggestion) {
+                    issue.suggestions.push(suggestion.clone());
+                }
+            }
+        }
+        Some(Ok(Found { issues, more }))
+    }
+}
+
+/// Makes the threads without an apartment of their own, such as the thread pool's, part of the
+/// multithreaded apartment, for as long as the app runs.
+fn multithreaded() -> Result<()> {
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoIncrementMTAUsage(cookie: *mut *mut core::ffi::c_void) -> windows_core::HRESULT;
+    }
+    static DONE: OnceLock<windows_core::HRESULT> = OnceLock::new();
+    DONE.get_or_init(|| {
+        let mut cookie = std::ptr::null_mut();
+        // SAFETY: the cookie is a valid place to write; it is never given back.
+        unsafe { CoIncrementMTAUsage(&mut cookie) }
+    })
+    .ok()
+}
+
+/// A misspelled word in a piece of text, at UTF-16 offsets, and the checker's own correction if
+/// it has one.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Misspelling {
-    pub start: usize,
-    pub word: String,
-    pub suggestions: Vec<String>,
+struct Misspelling {
+    start: usize,
+    word: String,
+    replacement: Option<String>,
+}
+
+/// The results of a check.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub issues: Vec<Issue>,
+    /// Some issues' suggestions are still to be looked up: check again for more of them.
+    pub more: bool,
 }
 
 impl Checker {
@@ -58,9 +194,11 @@ impl Checker {
 
     /// The misspellings in `text`. Repeated words ("the the") and grammar are left to the
     /// editor; only words to correct are listed.
-    pub fn check(&self, text: &str) -> Result<Vec<Misspelling>> {
+    fn check(&self, text: &str) -> Result<Vec<Misspelling>> {
         let units: Vec<u16> = text.encode_utf16().collect();
-        let errors = unsafe { self.0.ComprehensiveCheck(&HSTRING::from(text))? };
+        // Not ComprehensiveCheck: it finds the same words, but works out an automatic correction
+        // for each (the first of its suggestions), which takes a hundred times as long.
+        let errors = unsafe { self.0.Check(&HSTRING::from(text))? };
         let mut found = Vec::new();
         // Next fails, or returns nothing, once every error has been read.
         while let Ok(error) = unsafe { errors.Next() } {
@@ -78,24 +216,15 @@ impl Checker {
                 continue;
             };
             let word = String::from_utf16_lossy(word);
-            let mut suggestions = Vec::new();
-            if action == REPLACE
-                && let Ok(replacement) = unsafe { error.Replacement() }
-            {
-                suggestions.push(take_string(replacement));
-            }
-            for suggestion in self.suggest(&word)? {
-                if suggestions.len() == MAX_SUGGESTIONS {
-                    break;
-                }
-                if !suggestions.contains(&suggestion) {
-                    suggestions.push(suggestion);
-                }
-            }
+            let replacement = if action == REPLACE {
+                unsafe { error.Replacement() }.ok().map(take_string)
+            } else {
+                None
+            };
             found.push(Misspelling {
                 start,
                 word,
-                suggestions,
+                replacement,
             });
         }
         Ok(found)
@@ -139,14 +268,20 @@ pub struct Issue {
     pub end: i32,
     pub word: String,
     pub suggestions: Vec<String>,
+    /// Its suggestions are still to be looked up.
+    pub pending: bool,
     /// The text around it, for the pane.
     pub before: String,
     pub after: String,
 }
 
 /// Every misspelling in the page's prose, in order. `blocks` is what the page sends: for each
-/// paragraph, its runs of text as `{pos, text}` (see `textBlocks` in `web/editor.js`).
-pub fn check_blocks(checker: &Checker, blocks: &serde_json::Value) -> Result<Vec<Issue>> {
+/// paragraph, its runs of text as `{pos, text}` (see `textBlocks` in `web/editor.js`). `check`
+/// finds the misspellings in a paragraph's text, or returns `None` to stop.
+fn check_blocks(
+    blocks: &serde_json::Value,
+    mut check: impl FnMut(&str) -> Result<Option<Vec<Misspelling>>>,
+) -> Result<Option<Vec<Issue>>> {
     let mut issues = Vec::new();
     for block in blocks.as_array().into_iter().flatten() {
         let runs: Vec<(i32, Vec<u16>)> = block
@@ -166,7 +301,10 @@ pub fn check_blocks(checker: &Checker, blocks: &serde_json::Value) -> Result<Vec
         if text.trim().is_empty() {
             continue;
         }
-        for misspelling in checker.check(&text)? {
+        let Some(misspellings) = check(&text)? else {
+            return Ok(None);
+        };
+        for misspelling in misspellings {
             let length = misspelling.word.encode_utf16().count();
             let (Some(start), Some(last)) = (
                 paragraph.position(misspelling.start),
@@ -179,13 +317,35 @@ pub fn check_blocks(checker: &Checker, blocks: &serde_json::Value) -> Result<Vec
                 start,
                 end: last + 1,
                 word: misspelling.word,
-                suggestions: misspelling.suggestions,
+                suggestions: misspelling.replacement.into_iter().collect(),
+                pending: false,
                 before,
                 after,
             });
         }
     }
-    Ok(issues)
+    Ok(Some(issues))
+}
+
+/// `issues` once `changes` (start, end, replacement) have been made in the page: what was
+/// changed is gone, and what comes after has moved.
+pub fn after_changes(issues: &[Issue], changes: &[(i32, i32, String)]) -> Vec<Issue> {
+    issues
+        .iter()
+        .filter(|issue| !changes.iter().any(|(start, ..)| *start == issue.start))
+        .map(|issue| {
+            let moved: i32 = changes
+                .iter()
+                .filter(|(start, ..)| *start < issue.start)
+                .map(|(start, end, text)| text.encode_utf16().count() as i32 - (end - start))
+                .sum();
+            Issue {
+                start: issue.start + moved,
+                end: issue.end + moved,
+                ..issue.clone()
+            }
+        })
+        .collect()
 }
 
 /// A paragraph's text, joined from its runs, and where each of its characters is in the page.
@@ -232,6 +392,57 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn issue(start: i32, word: &str) -> Issue {
+        Issue {
+            start,
+            end: start + word.len() as i32,
+            word: word.into(),
+            suggestions: Vec::new(),
+            pending: false,
+            before: String::new(),
+            after: String::new(),
+        }
+    }
+
+    #[test]
+    fn corrected_words_go_and_the_rest_move() {
+        let issues = [issue(5, "teh"), issue(20, "wich"), issue(30, "teh"), issue(50, "adn")];
+        let changes = [(5, 8, "the".to_string()), (20, 24, "which".to_string())];
+        assert_eq!(
+            after_changes(&issues, &changes),
+            [issue(31, "teh"), issue(51, "adn")]
+        );
+    }
+
+    #[test]
+    fn a_long_page_is_checked_once_per_paragraph_and_can_be_stopped() {
+        let blocks = serde_json::json!([
+            [{ "pos": 1, "text": "We recieve it" }],
+            [{ "pos": 20, "text": "We recieve it" }],
+            [{ "pos": 40, "text": "All is well" }],
+        ]);
+        let speller = Speller::default();
+        // No spell checker on this machine: nothing to test.
+        let Some(Ok(first)) = speller.check(&blocks, true, || false) else {
+            return;
+        };
+        let places = |found: &Found| -> Vec<_> {
+            let issues = found.issues.iter();
+            issues.map(|issue| (issue.start, issue.end)).collect()
+        };
+        // The words at once, then their suggestions.
+        assert_eq!(places(&first), [(4, 11), (23, 30)]);
+        assert!(first.more && first.issues.iter().all(|issue| issue.pending));
+        let Some(Ok(second)) = speller.check(&blocks, false, || false) else {
+            panic!("the checker worked before");
+        };
+        assert_eq!(places(&second), places(&first));
+        assert!(!second.more && second.issues.iter().all(|issue| !issue.pending));
+        assert!(second.issues[1].suggestions.contains(&"receive".to_string()));
+        assert_eq!(speller.0.lock().unwrap().paragraphs.len(), 2);
+        assert!(speller.check(&blocks, true, || true).is_none());
+    }
 
     #[test]
     fn runs_keep_their_positions_and_gaps_become_spaces() {

@@ -6,7 +6,7 @@ Microsoft.UI.Xaml.Controls.TextControlPasteEventHandler
 Microsoft.UI.Xaml.Controls.TextControlPasteEventArgs
 Microsoft.UI.Xaml.RoutedEventHandler
 Windows.UI.Color
-Microsoft.UI.Xaml.IUIElement::{PreviewKeyDown, PointerWheelChanged, BringIntoViewRequested, TransformToVisual, StartBringIntoView, StartBringIntoViewWithOptions, ContextFlyout, XamlRoot, Focus}
+Microsoft.UI.Xaml.IUIElement::{PreviewKeyDown, PointerWheelChanged, BringIntoViewRequested, TransformToVisual, StartBringIntoView, StartBringIntoViewWithOptions, ContextFlyout, ContextRequested, XamlRoot, Focus}
 Microsoft.UI.Xaml.FocusState
 Microsoft.UI.Xaml.Input.PointerEventHandler
 Microsoft.UI.Xaml.Input.PointerRoutedEventArgs::{}
@@ -34,7 +34,7 @@ Microsoft.UI.Xaml.IBringIntoViewRequestedEventArgs::{VerticalAlignmentRatio, Han
 Microsoft.UI.Xaml.Input.KeyEventHandler
 Microsoft.UI.Xaml.Input.KeyRoutedEventArgs::{}
 Microsoft.UI.Xaml.Input.IKeyRoutedEventArgs::{Key, Handled}
-Microsoft.UI.Xaml.IRoutedEventArgs::{}
+Microsoft.UI.Xaml.IRoutedEventArgs::{OriginalSource}
 Windows.System.VirtualKey
 Microsoft.UI.Xaml.IWindowEventArgs::{Handled}
 Microsoft.UI.Xaml.BringIntoViewOptions
@@ -50,7 +50,9 @@ Microsoft.UI.Xaml.Controls.IAppBarToggleButton::{Label}
 Microsoft.UI.Xaml.Controls.IButton::{Flyout}
 Microsoft.UI.Xaml.Controls.Primitives.IButtonBase::{Click}
 Microsoft.UI.Xaml.Controls.MenuFlyout::{}
-Microsoft.UI.Xaml.Controls.IMenuFlyout::{Items, MenuFlyoutPresenterStyle}
+Microsoft.UI.Xaml.Controls.IMenuFlyout::{Items, MenuFlyoutPresenterStyle, ShowAt}
+Microsoft.UI.Xaml.Input.ContextRequestedEventArgs::{}
+Microsoft.UI.Xaml.Input.IContextRequestedEventArgs::{Handled, TryGetPosition}
 Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase::{}
 Microsoft.UI.Xaml.Controls.MenuFlyoutItem::{}
 Microsoft.UI.Xaml.Controls.IMenuFlyoutItem::{Text, Click}

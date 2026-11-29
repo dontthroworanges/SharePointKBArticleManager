@@ -86,6 +86,8 @@ enum Control {
     Tool(Tool),
     /// A control drawn the same way in both layouts, such as a drop-down box.
     Custom(Item),
+    /// A button drawn for the layout already, such as one with a menu.
+    Button(Item),
 }
 
 /// How a group arranges its buttons in the Classic ribbon.
@@ -122,7 +124,7 @@ impl Editor {
     /// The selected tab's commands, laid out for the chosen ribbon layout.
     pub(super) fn ribbon_items(&self, context: &mut ViewContext<Self>) -> Vec<Item> {
         let groups = match self.tab {
-            Tab::File => self.file_groups(),
+            Tab::File => self.file_groups(context),
             Tab::Home => self.home_groups(context),
             Tab::Insert => self.insert_groups(),
             Tab::View => self.view_groups(context),
@@ -179,36 +181,44 @@ impl Editor {
     }
 
     /// The File tab: new, open and save, as Word for the web's File tab offers them.
-    fn file_groups(&self) -> Vec<Group> {
+    fn file_groups(&self, context: &mut ViewContext<Self>) -> Vec<Group> {
+        let recent = self.recent_button(context);
         vec![
             Group::new(
                 "File",
                 Shape::Large,
-                tools([
-                    Tool::new(
-                        Icon::Path(icons::NEW_PAGE),
-                        "New page",
-                        "Start a new, empty page (Ctrl+N)",
-                        Command::New,
-                    )
-                    .labeled(),
-                    Tool::new(
-                        Icon::Path(icons::OPEN),
-                        "Open…",
-                        "Open a Markdown file (Ctrl+O)",
-                        Command::Open,
-                    )
-                    .labeled(),
+                vec![
+                    Control::Tool(
+                        Tool::new(
+                            Icon::Path(icons::NEW_PAGE),
+                            "New Document",
+                            "Start a new, empty document (Ctrl+N)",
+                            Command::New,
+                        )
+                        .labeled(),
+                    ),
+                    Control::Tool(
+                        Tool::new(
+                            Icon::Path(icons::OPEN),
+                            "Open…",
+                            "Open a Markdown file (Ctrl+O)",
+                            Command::Open,
+                        )
+                        .labeled(),
+                    ),
+                    Control::Button(recent),
                     // Only a page saved to a file has a name to change.
-                    Tool::new(
-                        Icon::Path(icons::RENAME),
-                        "Rename…",
-                        "Rename the open file",
-                        Command::Rename,
-                    )
-                    .enabled(self.path.is_some())
-                    .labeled(),
-                ]),
+                    Control::Tool(
+                        Tool::new(
+                            Icon::Path(icons::RENAME),
+                            "Rename…",
+                            "Rename the open file",
+                            Command::Rename,
+                        )
+                        .enabled(self.path.is_some())
+                        .labeled(),
+                    ),
+                ],
             ),
             Group::new(
                 "Save",
@@ -220,7 +230,7 @@ impl Editor {
                         .labeled(),
                     Tool::new(
                         Icon::Path(icons::SAVE_AS),
-                        "Save as…",
+                        "Save As…",
                         "Save to a new file (Ctrl+Shift+S)",
                         Command::SaveAs,
                     )
@@ -230,10 +240,87 @@ impl Editor {
         ]
     }
 
+    /// Open recent, beside Open: a menu of the files opened or saved lately.
+    fn recent_button(&self, context: &mut ViewContext<Self>) -> Item {
+        const LABEL: &str = "Open Recent";
+        let files = || {
+            self.recent
+                .iter()
+                .enumerate()
+                .map(|(index, path)| (index, recent::label(index, path)))
+        };
+        let mut menu: Vec<MenuItem> = files()
+            .map(|(index, label)| MenuItem::item(format!("recent-{index}"), label))
+            .collect();
+        if menu.is_empty() {
+            menu.push(MenuItem::disabled("none", "No recent files"));
+        } else {
+            menu.push(MenuItem::separator("separator"));
+            menu.push(MenuItem::item("clear", CLEAR_RECENT));
+        }
+        // In the "More" menu, the same list as a submenu.
+        let mut entries: Vec<Entry> = files()
+            .map(|(index, label)| Entry::command(&label, Command::OpenRecent(index), true, false))
+            .collect();
+        entries.push(Entry::command(
+            CLEAR_RECENT,
+            Command::ClearRecent,
+            !self.recent.is_empty(),
+            false,
+        ));
+        let chevron = Viewbox::new()
+            .width(10.0)
+            .height(10.0)
+            .slot(ViewboxSlot::Child, glyph("\u{E70D}"));
+        let icon = Icon::Path(icons::RECENT).view();
+        let button = Button::new().style(ButtonStyle::Subtle);
+        let (button, content, width) = match self.ribbon_layout {
+            RibbonLayout::SingleLine => (
+                button.height(34.0),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((icon, TextBlock::new().text(LABEL), chevron)),
+                24.0 + 20.0 + 8.0 + text_width(LABEL, 14.0) + 8.0 + 10.0,
+            ),
+            RibbonLayout::Classic => (
+                button.min_width(56.0).height(CLASSIC_HEIGHT),
+                StackPanel::new()
+                    .spacing(4.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .children((
+                        icon,
+                        TextBlock::new()
+                            .text(LABEL)
+                            .font_size(12.0)
+                            .horizontal_alignment(HorizontalAlignment::Center),
+                        chevron,
+                    )),
+                f64::max(56.0, 24.0 + text_width(LABEL, 12.0)),
+            ),
+        };
+        let button = button
+            // Reactor crashes on a tooltip around a view with a menu, so the content carries it.
+            .content(content.tooltip("Open a file you opened or saved lately"))
+            .menu(Menu::new(menu, context.callback(Msg::OpenRecent)));
+        Item::new(
+            // In a container of its own, so switching tabs replaces it whole, with its menu.
+            Border::new().content(button),
+            width,
+            vec![Entry::Submenu {
+                label: LABEL.to_string(),
+                entries,
+            }],
+        )
+    }
+
     fn home_groups(&self, context: &mut ViewContext<Self>) -> Vec<Group> {
         let state = self.selection;
         let on = self.mode == Mode::Visual;
-        let style_index = STYLES.iter().position(|(_, kind)| *kind == state.kind);
+        let shown = self.shown_style();
+        let style_index = STYLES.iter().position(|(_, kind)| Some(*kind) == shown);
+        // Headings selected in the Navigation pane can be changed in the Markdown view too.
+        let styles_on = on || !self.selected_headings.is_empty();
         let task = matches!(state.list, Some(ListKind::Task { .. }));
         let done = matches!(state.list, Some(ListKind::Task { checked: true }));
         let styles = Item::new(
@@ -242,12 +329,12 @@ impl Editor {
                 .items_source(STYLES.iter().map(|(name, _)| *name))
                 .selected_index(style_index)
                 // A quote has no entry in the box; the Quote button shows it.
-                .placeholder_text(if state.kind == ParagraphKind::Quote {
+                .placeholder_text(if shown == Some(ParagraphKind::Quote) {
                     QUOTE_STYLE.0
                 } else {
                     ""
                 })
-                .is_enabled(on)
+                .is_enabled(styles_on)
                 .on_selection_changed(context.callback(Msg::StyleChosen))
                 .width(150.0)
                 .vertical_alignment(VerticalAlignment::Center)
@@ -258,7 +345,7 @@ impl Editor {
                 entries: STYLES
                     .iter()
                     .map(|&(name, kind)| {
-                        Entry::command(name, Command::Kind(kind), on, kind == state.kind)
+                        Entry::command(name, Command::Kind(kind), styles_on, Some(kind) == shown)
                     })
                     .collect(),
             }],
@@ -640,7 +727,7 @@ impl Editor {
                 tools([Tool::new(
                     Icon::Path(icons::PROPERTIES),
                     "Properties",
-                    "The page's properties (front matter)",
+                    "The document's properties (front matter)",
                     Command::ToggleProperties,
                 )
                 .active(self.show_properties)
@@ -739,7 +826,7 @@ fn single_line(context: &mut ViewContext<Editor>, groups: Vec<Group>) -> Vec<Ite
                 Control::Tool(tool) if tool.labeled => inline_tool(context, tool),
                 Control::Tool(tool) => icon_tool(context, tool, 34.0),
                 Control::Custom(item) if index > 0 => after_button(item),
-                Control::Custom(item) => item,
+                Control::Custom(item) | Control::Button(item) => item,
             });
         }
     }
@@ -768,7 +855,7 @@ fn classic_group(context: &mut ViewContext<Editor>, group: Group) -> Item {
                 let item = match control {
                     Control::Tool(tool) => large_tool(context, tool),
                     Control::Custom(item) if index > 0 => after_button(item),
-                    Control::Custom(item) => item,
+                    Control::Custom(item) | Control::Button(item) => item,
                 };
                 width += item.width + ITEM_SPACING;
                 menu.extend(item.menu);
@@ -782,7 +869,7 @@ fn classic_group(context: &mut ViewContext<Editor>, group: Group) -> Item {
                 .into_iter()
                 .map(|control| match control {
                     Control::Tool(tool) => icon_tool(context, tool, 32.0),
-                    Control::Custom(item) => item,
+                    Control::Custom(item) | Control::Button(item) => item,
                 })
                 .collect();
             let per_row = controls.len().div_ceil(2);
@@ -801,7 +888,7 @@ fn classic_group(context: &mut ViewContext<Editor>, group: Group) -> Item {
             for control in group.controls {
                 let item = match control {
                     Control::Tool(tool) => stacked_tool(context, tool),
-                    Control::Custom(item) => item,
+                    Control::Custom(item) | Control::Button(item) => item,
                 };
                 width = f64::max(width, item.width);
                 menu.extend(item.menu);

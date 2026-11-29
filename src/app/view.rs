@@ -105,6 +105,8 @@ impl Editor {
                 .grid_row(1)
                 .grid_row_span(5)
                 .background(ThemeBrush::SolidBackground)
+                // Back from Windows Settings, say: the default app may have changed.
+                .on_pointer_entered(context.callback(|_| Msg::CheckDefaultApp))
                 .content(self.settings_page(category, context)),
             None => View::empty(),
         };
@@ -330,7 +332,7 @@ impl Editor {
                 .min_height(160.0)
                 .on_text_changed(context.callback(Msg::RawProperties))
                 .slot(TextBoxSlot::Header, "YAML"),
-            Properties::None => caption("This page has no properties."),
+            Properties::None => caption("This document has no properties."),
             Properties::Entries(entries) => {
                 StackPanel::new().spacing(6.0).keyed_children(
                     entries
@@ -388,7 +390,7 @@ impl Editor {
                         .columns([GridLength::STAR, GridLength::Auto])
                         .children((
                             TextBlock::new()
-                                .text("Page properties")
+                                .text("Document Properties")
                                 .font_size(18.0)
                                 .font_weight(FontWeight::SEMI_BOLD)
                                 .vertical_alignment(VerticalAlignment::Center)
@@ -397,7 +399,7 @@ impl Editor {
                                 .style(ButtonStyle::Subtle)
                                 .on_click(context.message(Msg::Command(Command::ToggleProperties)))
                                 .content(symbol(Symbol::Cancel))
-                                .tooltip("Close page properties")
+                                .tooltip("Close document properties")
                                 .in_column(1),
                         )),
                     caption("Saved as YAML front matter at the top of the file."),
@@ -1073,12 +1075,31 @@ impl Editor {
             );
         }
         let count = self.spelling.len();
+        let checking = self.spell_check.is_some();
+        if checking && self.spelling_afresh {
+            return StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(12.0)
+                .vertical_alignment(VerticalAlignment::Top)
+                .children((
+                    ProgressRing::new()
+                        .is_indeterminate(true)
+                        .is_active(true)
+                        .width(24.0)
+                        .height(24.0),
+                    TextBlock::new()
+                        .text("Checking spelling…")
+                        .vertical_alignment(VerticalAlignment::Center),
+                ));
+        }
         if count == 0 {
             return notice(context, "No spelling issues found on this page.", None);
         }
-        let fixable = self.spelling.iter().any(|i| !i.suggestions.is_empty());
+        // Apply all waits for all the suggestions.
+        let pending = self.spelling.iter().any(|issue| issue.pending);
+        let fixable = !pending && self.spelling.iter().any(|i| !i.suggestions.is_empty());
         let summary = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
                 caption(&if count == 1 {
                     "1 spelling issue".to_string()
@@ -1086,147 +1107,51 @@ impl Editor {
                     format!("{count} spelling issues")
                 })
                 .in_column(0),
+                // Always there, so that nothing moves when a check starts and ends.
+                ProgressRing::new()
+                    .is_indeterminate(true)
+                    .is_active(checking)
+                    .width(16.0)
+                    .height(16.0)
+                    .margin(Thickness::new(0.0, 0.0, 10.0, 0.0))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(1),
                 Button::new()
                     .style(ButtonStyle::Accent)
                     .is_enabled(fixable)
                     .on_click(context.message(Msg::SpellApplyAll))
                     .content("Apply all")
                     .tooltip("Change every misspelling to its chosen suggestion")
-                    .in_column(1),
+                    .in_column(2),
             ));
+        // Only the rows on screen are built: a long page can have hundreds of misspellings.
+        let mut same: HashMap<String, usize> = HashMap::new();
+        for issue in self.spelling.iter() {
+            *same.entry(issue.word.clone()).or_default() += 1;
+        }
+        let issues = Rc::clone(&self.spelling);
+        let choices = self.spelling_choice.clone();
+        // Less the pane's own border.
+        let width = self.explorer_width() - 2.0 * PANE_PADDING - 2.0;
+        let sender = context.sender();
         let list = ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(
-                StackPanel::new().spacing(8.0).keyed_children(
-                    self.spelling
-                        .iter()
-                        .enumerate()
-                        .map(|(index, issue)| {
-                            (themed_key(index), self.spelling_row(context, index, issue))
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-            );
+            .content(ItemsRepeater::new().virtual_source(VirtualSource::new(
+                // The keys change with the theme and the number of rows.
+                (count as u64) << 25 | theme::current().key(),
+                count,
+                themed_key,
+                move |index| {
+                    let issue = &issues[index];
+                    let chosen = choices.get(&issue.start).copied().unwrap_or(0);
+                    let same = same.get(&issue.word).copied().unwrap_or(1);
+                    spelling_row(&sender, index, issue, chosen, same, width)
+                },
+            )));
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(10.0)
             .children((summary.in_row(0), list.in_row(1)))
-    }
-
-    /// One misspelling: the word in context (click to go to it), its suggestions (click to
-    /// pick one), and Change, Change all, Ignore and Ignore all.
-    fn spelling_row(
-        &self,
-        context: &mut ViewContext<Self>,
-        index: usize,
-        issue: &spelling::Issue,
-    ) -> View {
-        let snippet = RichText::single_paragraph([
-            RichTextInline::Run(RichTextRun::plain(issue.before.clone())),
-            RichTextInline::Run(RichTextRun {
-                text: issue.word.clone(),
-                is_bold: true,
-                is_italic: false,
-            }),
-            RichTextInline::Run(RichTextRun::plain(issue.after.clone())),
-        ]);
-        let context_button = Button::new()
-            .style(ButtonStyle::Subtle)
-            .on_click(context.message(Msg::SpellGoTo(index)))
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .horizontal_content_alignment(HorizontalAlignment::Left)
-            .content(
-                RichTextBlock::new()
-                    .paragraphs(snippet)
-                    // Selectable text would take the click from the button.
-                    .is_text_selection_enabled(false)
-                    .text_wrapping(TextWrapping::Wrap),
-            )
-            .tooltip("Go to this word");
-        let chosen = self
-            .spelling_choice
-            .get(&issue.start)
-            .copied()
-            .unwrap_or(0);
-        let suggestions: View = if issue.suggestions.is_empty() {
-            caption("No suggestions")
-        } else {
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .keyed_children(
-                    issue
-                        .suggestions
-                        .iter()
-                        .enumerate()
-                        .map(|(choice, suggestion)| {
-                            let picked = choice == chosen;
-                            let button = Button::new()
-                                .on_click(context.message(Msg::SpellChoose(index, choice)));
-                            let button = if picked {
-                                button.resource_overrides(active_resources())
-                            } else {
-                                button
-                            };
-                            // Keyed by whether it is picked: a button keeps its old colors
-                            // when its resource overrides change.
-                            (
-                                (choice as u64) << 1 | u64::from(picked),
-                                button.content(suggestion.clone()),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
-        };
-        let same = self
-            .spelling
-            .iter()
-            .filter(|other| other.word == issue.word)
-            .count();
-        let fixable = !issue.suggestions.is_empty();
-        let link = |context: &mut ViewContext<Self>, text: String, message: Msg, enabled: bool| {
-            Button::new()
-                .style(ButtonStyle::TextLink)
-                .is_enabled(enabled)
-                .on_click(context.message(message))
-                .content(text)
-        };
-        let actions = StackPanel::new().spacing(2.0).children((
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(4.0)
-                .children((
-                    link(context, "Change".into(), Msg::SpellChange(index), fixable),
-                    link(
-                        context,
-                        format!("Change all ({same})"),
-                        Msg::SpellChangeAll(index),
-                        fixable && same > 1,
-                    ),
-                )),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(4.0)
-                .children((
-                    link(context, "Ignore".into(), Msg::SpellIgnore(index), true),
-                    link(
-                        context,
-                        "Ignore all".into(),
-                        Msg::SpellIgnoreAll(index),
-                        true,
-                    ),
-                )),
-        ));
-        Border::new()
-            .border_brush(DIVIDER)
-            .border_thickness(Thickness::uniform(1.0))
-            .corner_radius(CornerRadius::uniform(6.0))
-            .padding(Thickness::uniform(8.0))
-            .content(StackPanel::new().spacing(8.0).children((
-                context_button,
-                suggestions,
-                actions,
-            )))
     }
 
     fn headings_tab(&self, context: &mut ViewContext<Self>) -> View {
@@ -1247,26 +1172,57 @@ impl Editor {
                 Some(("Show me how", Msg::ShowMeHow)),
             );
         }
+        // The list's menu. An element that is already watched is left alone.
+        let (list, hook) = (self.headings_list.clone(), Rc::clone(&self.headings_hook));
+        let sender = context.sender();
+        context.use_effect("headings-menu", std::time::Instant::now(), move || {
+            _ = list.request_native_object(move |result| {
+                let Ok(object) = result else { return };
+                let mut hook = hook.borrow_mut();
+                if hook.as_ref().is_some_and(|hook| hook.is_for(&object)) {
+                    return;
+                }
+                match heading_menu::Hook::new(object, sender.clone()) {
+                    Ok(watched) => *hook = Some(watched),
+                    Err(error) => {
+                        crate::log::log!("the headings' menu is unavailable: {error:?}");
+                    }
+                }
+            });
+            None
+        });
+        let selecting = !self.selected_headings.is_empty();
         ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(
-                StackPanel::new().spacing(1.0).keyed_children(
-                    self.visible_entries(&entries)
-                        .into_iter()
-                        .map(|(index, entry)| {
-                            (
-                                themed_key(index),
-                                outline_row(
-                                    context,
-                                    entry,
-                                    self.collapsed.contains(&entry.key),
-                                    self.options.heading_styles,
-                                    self.explorer_width(),
-                                ),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ),
+                // Reactor has references to grids, not stack panels.
+                Grid::new().element_ref(&self.headings_list).children((StackPanel::new()
+                    .spacing(1.0)
+                    .keyed_children(
+                        self.visible_entries(&entries)
+                            .into_iter()
+                            .map(|(index, entry)| {
+                                // While headings are selected, only they stand out.
+                                let highlighted = if selecting {
+                                    self.selected_headings.contains(index)
+                                } else {
+                                    entry.current
+                                };
+                                (
+                                    themed_key(index),
+                                    outline_row(
+                                        context,
+                                        index,
+                                        entry,
+                                        highlighted,
+                                        self.collapsed.contains(&entry.key),
+                                        self.options.heading_styles,
+                                        self.explorer_width(),
+                                    ),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    ),)),
             )
     }
 
@@ -1378,7 +1334,7 @@ impl Editor {
     }
 
     /// The entries not hidden under a collapsed heading, with their index in the outline.
-    fn visible_entries<'a>(&self, entries: &'a [OutlineEntry]) -> Vec<(usize, &'a OutlineEntry)> {
+    pub(super) fn visible_entries<'a>(&self, entries: &'a [OutlineEntry]) -> Vec<(usize, &'a OutlineEntry)> {
         let mut visible = Vec::new();
         let mut hidden_below: Option<u8> = None;
         for (index, entry) in entries.iter().enumerate() {
@@ -1397,11 +1353,124 @@ impl Editor {
     }
 }
 
+/// One misspelling: the word in context (click to go to it), its suggestions (click to
+/// pick one), and Change, Change all, Ignore and Ignore all.
+fn spelling_row(
+    sender: &LocalSender<Msg>,
+    index: usize,
+    issue: &spelling::Issue,
+    chosen: usize,
+    same: usize,
+    width: f64,
+) -> View {
+    let snippet = RichText::single_paragraph([
+        RichTextInline::Run(RichTextRun::plain(issue.before.clone())),
+        RichTextInline::Run(RichTextRun {
+            text: issue.word.clone(),
+            is_bold: true,
+            is_italic: false,
+        }),
+        RichTextInline::Run(RichTextRun::plain(issue.after.clone())),
+    ]);
+    let context_button = Button::new()
+        .style(ButtonStyle::Subtle)
+        .on_click(sender.message(Msg::SpellGoTo(index)))
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Left)
+        .content(
+            RichTextBlock::new()
+                .paragraphs(snippet)
+                // Selectable text would take the click from the button.
+                .is_text_selection_enabled(false)
+                .text_wrapping(TextWrapping::Wrap),
+        )
+        .tooltip("Go to this word");
+    let suggestions: View = if issue.pending {
+        caption("Finding suggestions…")
+    } else if issue.suggestions.is_empty() {
+        caption("No suggestions")
+    } else {
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(6.0)
+            .keyed_children(
+                issue
+                    .suggestions
+                    .iter()
+                    .enumerate()
+                    .map(|(choice, suggestion)| {
+                        let picked = choice == chosen;
+                        let button = Button::new()
+                            .on_click(sender.message(Msg::SpellChoose(index, choice)));
+                        let button = if picked {
+                            button.resource_overrides(active_resources())
+                        } else {
+                            button
+                        };
+                        // Keyed by whether it is picked: a button keeps its old colors
+                        // when its resource overrides change.
+                        (
+                            (choice as u64) << 1 | u64::from(picked),
+                            button.content(suggestion.clone()),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+    };
+    let fixable = !issue.pending && !issue.suggestions.is_empty();
+    let link = |text: String, message: Msg, enabled: bool| {
+        Button::new()
+            .style(ButtonStyle::TextLink)
+            .is_enabled(enabled)
+            .on_click(sender.message(message))
+            .content(text)
+    };
+    let actions = StackPanel::new().spacing(2.0).children((
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                link("Change".into(), Msg::SpellChange(index), fixable),
+                link(
+                    format!("Change all ({same})"),
+                    Msg::SpellChangeAll(index),
+                    fixable && same > 1,
+                ),
+            )),
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                link("Ignore".into(), Msg::SpellIgnore(index), true),
+                link(
+                    "Ignore all".into(),
+                    Msg::SpellIgnoreAll(index),
+                    true,
+                ),
+            )),
+    ));
+    // The rows are in an ItemsRepeater, which neither stretches them nor puts room between them.
+    Border::new()
+        .width(width)
+        .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+        .border_brush(DIVIDER)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(6.0))
+        .padding(Thickness::uniform(8.0))
+        .content(StackPanel::new().spacing(8.0).children((
+            context_button,
+            suggestions,
+            actions,
+        )))
+}
+
 /// One heading in the Navigation pane: an expand/collapse chevron when it has subheadings, and
 /// the heading text, indented by level.
 fn outline_row(
     context: &mut ViewContext<Editor>,
+    index: usize,
     entry: &OutlineEntry,
+    highlighted: bool,
     collapsed: bool,
     show_style: bool,
     pane_width: f64,
@@ -1458,10 +1527,10 @@ fn outline_row(
         label.into()
     };
     let button = Button::new()
-        .on_click(context.message(Msg::Navigate(entry.heading.position)))
+        .on_click(context.message(Msg::HeadingClicked(index)))
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Left);
-    let button = if entry.current {
+    let button = if highlighted {
         button.resource_overrides(active_resources())
     } else {
         button.style(ButtonStyle::Subtle)

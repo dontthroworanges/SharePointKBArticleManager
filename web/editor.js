@@ -13,10 +13,12 @@
 //   get {id, what}                reply {id, doc | markdown | blocks}
 //   find {query, matchCase, wholeWords}
 //   select {from, to, ratio}      select a range and scroll it `ratio` down the window
-//   replace {changes: [[from, to, text]]}
+//   replace {changes: [[from, to, text, expected?]]}  (left alone unless `expected` is there)
+//   setSource {markdown}          change the Markdown view's text, as one edit to undo
 //   saved · focus
+//   watchUse {on}                 send `used` at the next click or key in the page
 // To the app
-//   ready · changed · idle {outline | source} · state {...} · reply {...} · matches {...}
+//   ready · changed · used · idle {outline | source} · state {...} · reply {...} · matches {...}
 //   shortcut {name} · wheel {delta} · openUrl {href} · editMedia {pos, attributes} · log {text}
 
 import {
@@ -450,6 +452,8 @@ function open(doc) {
     onContentError: ({ error }) => log(`content error: ${error.message}`),
     editorProps: {
       attributes: { spellcheck: 'true', lang: navigator.language || 'en' },
+      // While the pointer selects, the page stays still (see "selecting with the pointer").
+      handleScrollToSelection: () => press !== null,
       handleClick(view, pos, event) {
         if (!event.ctrlKey) return false;
         const marks = view.state.doc.resolve(pos).marks();
@@ -521,7 +525,9 @@ window.addEventListener('resize', applySettings);
 let stateQueued = false;
 let lastState = '';
 function reportState() {
-  if (stateQueued) return;
+  // Once the button is up: the app redraws its ribbon for each report, on the thread that
+  // passes the page the pointer.
+  if (stateQueued || press) return;
   stateQueued = true;
   requestAnimationFrame(() => {
     stateQueued = false;
@@ -595,6 +601,7 @@ function scheduleIdle() {
   idleTimer = setTimeout(sendIdle, 250);
 }
 function sendIdle() {
+  clearTimeout(idleTimer);
   if (mode === 'source') post({ type: 'idle', source: source.value });
   else if (editor) post({ type: 'idle', outline: outline() });
   findMatches();
@@ -696,6 +703,23 @@ function run(command) {
         return true;
       }).run();
       break;
+    case 'headingLevel':
+      // One edit, leaving the cursor and the scroll where they are. A heading that has moved
+      // or changed since the app read it is left alone.
+      editor.commands.command(({ tr }) => {
+        for (const { pos, text } of command.headings) {
+          const node = pos >= 0 && pos < tr.doc.content.size ? tr.doc.nodeAt(pos) : null;
+          if (node?.type.name === 'heading' && node.textContent === text) {
+            // Without a level, it becomes a paragraph.
+            if (command.level) tr.setNodeMarkup(pos, undefined, { ...node.attrs, level: command.level });
+            else tr.setNodeMarkup(pos, editor.schema.nodes.paragraph, {});
+          }
+        }
+        return tr.docChanged;
+      });
+      editor.view.focus();
+      sendIdle();
+      break;
     case 'focus': editor.commands.focus(); break;
     default: log(`unknown command ${command.name}`); return false;
   }
@@ -725,6 +749,129 @@ tableTools.addEventListener('click', (event) => {
   const name = event.target.closest('button')?.dataset.table;
   if (name && editor) editor.chain().focus()[name]().run();
 });
+
+// ---------------------------------------------------------------- selecting with the pointer
+
+// ProseMirror scrolls the selection into view on every press and pointer move. With the room
+// the app keeps below the cursor, that scrolls the page under the pointer anywhere in the
+// lower part of the window, and the selection runs away with it. So while the button is down
+// the page stays still, and scrolls only when the pointer is dragged to the window's edge.
+
+/** The button is down: where it was pressed and is now, and whether it has been dragged. */
+let press = null;
+/** The last press, for telling a double-click from two clicks. */
+let lastPress = null;
+/** Pointer movement (in pixels) that is still a click: a finger on a trackpad wobbles. */
+const CLICK_SLOP = 4;
+/** How near the window's edge a drag scrolls the page. */
+const SCROLL_EDGE = 16;
+
+const beyondSlop = (a, b) => Math.abs(a.x - b.x) >= CLICK_SLOP || Math.abs(a.y - b.y) >= CLICK_SLOP;
+
+function endPress() {
+  if (!press) return;
+  cancelAnimationFrame(press.frame);
+  press = null;
+  reportState();
+}
+
+/** Moves the selection's end to the text nearest (x, y): past the text's edge too, where
+ * ProseMirror would leave it as it was. */
+function selectTo(x, y) {
+  const box = editor.view.dom.getBoundingClientRect();
+  const within = (value, low, high) => Math.max(low, Math.min(value, high));
+  document.dispatchEvent(new MouseEvent('mousemove', {
+    bubbles: true,
+    cancelable: true,
+    buttons: 1,
+    clientX: within(x, box.left + 1, box.right - 1),
+    clientY: within(y, Math.max(box.top, 0) + 1, Math.min(box.bottom, innerHeight) - 1),
+  }));
+}
+
+/** How far to scroll in each frame: faster the further past the edge. An edge the drag began
+ * in does not scroll until the pointer leaves the window, so its lines can be selected. */
+function edgeScroll() {
+  const top = press.startY < SCROLL_EDGE ? 0 : SCROLL_EDGE;
+  const bottom = innerHeight - (press.startY > innerHeight - SCROLL_EDGE ? 0 : SCROLL_EDGE);
+  const past = press.y < top ? press.y - top : press.y > bottom ? press.y - bottom : 0;
+  return past && Math.sign(past) * Math.min(Math.abs(past) / 2 + 2, 30);
+}
+
+function scrollWhileDragging() {
+  if (press.frame) return;
+  const step = () => {
+    if (!press) return;
+    press.frame = 0;
+    const distance = edgeScroll();
+    const before = scrollY;
+    if (distance) window.scrollBy(0, distance);
+    if (scrollY === before) return;
+    selectTo(press.x, press.y);
+    press.frame = requestAnimationFrame(step);
+  };
+  press.frame = requestAnimationFrame(step);
+}
+
+window.addEventListener('mousedown', (event) => {
+  if (event.button !== 0) return;
+  const at = { x: event.clientX, y: event.clientY };
+  // ProseMirror takes presses up to 10 pixels apart as a double-click (selecting the word) or
+  // triple-click (the paragraph), even after a drag. Closer, as Windows does.
+  const clicks = editor?.view.input?.lastClick;
+  if (clicks && lastPress
+    && (lastPress.dragged || beyondSlop(at, { x: lastPress.startX, y: lastPress.startY }))) {
+    clicks.time = 0;
+  }
+  press = {
+    ...at,
+    startX: at.x,
+    startY: at.y,
+    dragged: false,
+    frame: 0,
+    // Text boxes (on cards, and the Markdown view) select for themselves.
+    inText: mode === 'visual' && visual.contains(event.target)
+      && !event.target.closest('textarea, input, button'),
+  };
+  lastPress = press;
+}, true);
+
+window.addEventListener('mousemove', (event) => {
+  // Not the moves made by `selectTo`.
+  if (!press || !event.isTrusted) return;
+  if (!(event.buttons & 1)) {
+    endPress();
+    return;
+  }
+  press.x = event.clientX;
+  press.y = event.clientY;
+  if (!press.inText) return;
+  if (!press.dragged && !beyondSlop(press, { x: press.startX, y: press.startY })) {
+    event.stopPropagation();
+    return;
+  }
+  press.dragged = true;
+  const box = editor.view.dom.getBoundingClientRect();
+  if (press.x <= box.left || press.x >= box.right
+    || press.y <= Math.max(box.top, 0) || press.y >= Math.min(box.bottom, innerHeight)) {
+    event.stopPropagation();
+    selectTo(press.x, press.y);
+  }
+  scrollWhileDragging();
+}, true);
+
+window.addEventListener('mouseup', (event) => {
+  if (event.button !== 0 || !press) return;
+  cancelAnimationFrame(press.frame);
+  // After ProseMirror has handled it.
+  const ended = press;
+  setTimeout(() => {
+    if (press === ended) endPress();
+  }, 0);
+}, true);
+// Dragging the selected text, or losing the pointer, ends it without a release.
+window.addEventListener('dragstart', endPress, true);
+window.addEventListener('blur', endPress);
 
 // ---------------------------------------------------------------- find and replace
 
@@ -799,7 +946,9 @@ function replaceRanges(changes) {
   }
   if (!editor || !sorted.length) return;
   editor.chain().command(({ tr }) => {
-    for (const [from, to, text] of sorted) {
+    for (const [from, to, text, expected] of sorted) {
+      if (expected !== undefined
+        && (to > tr.doc.content.size || tr.doc.textBetween(from, to, '\n', '\ufffc') !== expected)) continue;
       if (text) tr.insertText(text, from, to);
       else tr.delete(from, to);
     }
@@ -873,6 +1022,40 @@ function showSource(markdown) {
   source.setSelectionRange(0, 0);
   window.scrollTo(0, 0);
   reportState();
+  sendIdle();
+}
+
+/** Changes the Markdown text to `markdown`, as one edit that can be undone, keeping the cursor
+ * and the scroll where they are. Only the part that differs is replaced. */
+function setSource(markdown) {
+  if (mode !== 'source') return;
+  const before = source.value;
+  const shorter = Math.min(before.length, markdown.length);
+  let from = 0;
+  while (from < shorter && before[from] === markdown[from]) from += 1;
+  let tail = 0;
+  while (tail < shorter - from
+    && before[before.length - 1 - tail] === markdown[markdown.length - 1 - tail]) tail += 1;
+  const to = before.length - tail;
+  const text = markdown.slice(from, markdown.length - tail);
+  const top = scrollY;
+  const moved = (at) => {
+    if (at <= from) return at;
+    return at >= to ? at + markdown.length - before.length : Math.min(at, from + text.length);
+  };
+  const start = moved(source.selectionStart);
+  const end = moved(source.selectionEnd);
+  source.focus({ preventScroll: true });
+  source.setSelectionRange(from, to);
+  if (text) document.execCommand('insertText', false, text);
+  else document.execCommand('delete');
+  if (source.value !== markdown) {
+    source.value = markdown;
+    fit(source);
+    markDirty();
+  }
+  source.setSelectionRange(start, end);
+  window.scrollTo(0, top);
   sendIdle();
 }
 
@@ -951,10 +1134,28 @@ window.addEventListener('keydown', (event) => {
   }
 }, true);
 
+// While headings are selected in the Navigation pane, the app asks to know when the page is
+// used, which ends the selection. Undo, redo and save leave it.
+let watchUse = false;
+function used() {
+  if (!watchUse) return;
+  watchUse = false;
+  post({ type: 'used' });
+}
+window.addEventListener('mousedown', used, true);
+window.addEventListener('keydown', (event) => {
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
+  if (event.ctrlKey && ['z', 'y', 's'].includes(event.key.toLowerCase())) return;
+  used();
+}, true);
+
 // Ctrl+wheel zooms the page, in the app's steps.
 window.addEventListener('wheel', (event) => {
   if (!event.ctrlKey) return;
   event.preventDefault();
+  // A trackpad can read a second finger as a pinch; zooming now would move the text being
+  // selected.
+  if (press) return;
   post({ type: 'wheel', delta: event.wheelDelta || -event.deltaY });
 }, { passive: false });
 
@@ -1017,8 +1218,10 @@ host?.addEventListener('message', (event) => {
       findMatches();
       break;
     case 'select': select(message.from, message.to, message.ratio ?? 0.33); break;
+    case 'setSource': setSource(message.markdown); break;
     case 'replace': replaceRanges(message.changes || []); break;
     case 'saved': dirty = false; break;
+    case 'watchUse': watchUse = message.on; break;
     case 'focus':
       if (mode === 'source') source.focus();
       else editor?.commands.focus();
