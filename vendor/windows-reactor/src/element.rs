@@ -535,7 +535,13 @@ pub struct Tooltip {
 impl Tooltip {
     /// Creates a text tooltip with top placement.
     pub fn text(value: impl Into<String>) -> Self {
-        Self::rich(TextBlock::new().text(value))
+        // Local change: WinUI limits a tooltip's width (320 pixels) and cuts off what does not
+        // fit, so longer text goes on more lines.
+        Self::rich(
+            TextBlock::new()
+                .text(value)
+                .text_wrapping(TextWrapping::Wrap),
+        )
     }
 
     /// Creates a rich-content tooltip with top placement.

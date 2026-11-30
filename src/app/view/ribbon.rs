@@ -12,16 +12,6 @@ const CLASSIC_HEIGHT: f64 = 72.0;
 /// The chevron that switches the layout, with its margin.
 pub(super) const CHEVRON_WIDTH: f64 = 48.0;
 
-/// Fluent UI System Icons' "Flowchart" (20 px, regular; MIT licence), as path markup from its
-/// SVG, for Mermaid diagrams. Windows does not ship that icon font, so the outline is drawn.
-/// `F1` keeps SVG's nonzero fill rule.
-const FLOWCHART: &str = "F1 M4.5 3C3.67 3 3 3.67 3 4.5v2C3 7.33 3.67 8 4.5 8H5v3.84l-.2 .16L3 13.8a1 1 0 0 0 0 1.4L4.8 17a1 1 0 0 0 1.4 0L8 15.2l.16-.2H12v.5c0 .83 .67 1.5 1.5 1.5h2c.83 0 1.5-.67 1.5-1.5v-2c0-.83-.67-1.5-1.5-1.5h-2c-.83 0-1.5 .67-1.5 1.5v.5H8.16L8 13.8 6.2 12l-.2-.16V8h.5C7.33 8 8 7.33 8 6.5v-2C8 3.67 7.33 3 6.5 3zM4 4.5c0-.28 .22-.5 .5-.5h2c.28 0 .5 .22 .5 .5v2a.5 .5 0 0 1-.5 .5h-2a.5 .5 0 0 1-.5-.5zm-.3 10 1.8-1.8 1.8 1.8-1.8 1.8zm9.8-1.5h2c.28 0 .5 .22 .5 .5v2a.5 .5 0 0 1-.5 .5h-2a.5 .5 0 0 1-.5-.5v-2c0-.28 .22-.5 .5-.5";
-/// Fluent UI System Icons' "Text Proofing Tools" (20 px, regular; MIT licence), for Spelling.
-const PROOFING: &str = "F1 M4.94 3c.21 0 .4 .14 .47 .33l1.77 5a.5 .5 0 0 1-.94 .34l-.26-.73V8H3.73l-.26 .68a.5 .5 0 1 1-.94-.36l1.94-5A.5 .5 0 0 1 4.94 3m-.02 1.94L4.12 7h1.53zm12.49-.41c-.25-.69-.6-1.1-1.06-1.33-.4-.2-.83-.2-1.1-.2h-.03c-.55 0-1 .19-1.33 .49-.32 .29-.52 .65-.64 .99A4 4 0 0 0 13 5.77v.05c0 .39 0 1.09 .25 1.73 .13 .33 .33 .67 .66 .93q.48 .41 1.25 .5c.42 .05 1.67 .02 2.23-1.24a.5 .5 0 1 0-.9-.4c-.3 .64-.94 .68-1.22 .65a1.3 1.3 0 0 1-.73-.28 1.3 1.3 0 0 1-.36-.52A4 4 0 0 1 14 5.8V5.8l.02-.28q.04-.31 .16-.68 .14-.37 .38-.6a1 1 0 0 1 .66-.23c.3 0 .5 0 .7 .1 .15 .08 .36 .25 .55 .77a.5 .5 0 1 0 .94-.34m-5.94 1.3q.31-.4 .32-1.07 0-.57-.22-.96a1.4 1.4 0 0 0-.56-.57c-.4-.23-.84-.23-1-.23H8.5a.5 .5 0 0 0-.5 .5v5c0 .28 .22 .5 .5 .5h1.75c.22 0 .66-.03 1.07-.27 .45-.26 .8-.74 .8-1.49q0-.57-.25-.98a2 2 0 0 0-.4-.42m-.95-1.73q.1 .06 .18 .18a1 1 0 0 1 .1 .48c0 .4-.16 .54-.28 .62-.17 .1-.38 .12-.5 .12H9V4h1q.26-.02 .52 .1M9.36 6.5h.83c.18 0 .43 0 .62 .1q.14 .07 .2 .18 .1 .12 .1 .46c0 .38-.14 .54-.3 .62-.18 .11-.42 .14-.56 .14H9V6.5zm4.4 4.32a.5 .5 0 1 0-.78-.64l-3.74 4.58-1.89-1.89a.5 .5 0 0 0-.7 .71l2.27 2.27a.5 .5 0 0 0 .74-.03z";
-
-/// Fluent's DarkTheme (20, regular): a half-filled circle, for Switch Background.
-const DARK_THEME: &str = "F1 M10 3A7 7 0 1 1 10 17Z M10 2A8 8 0 1 0 10 18A8 8 0 0 0 10 2Z";
-
 /// A command's icon: Fluent path markup sized for 20 pixels (see `icons`), kept as a
 /// description so it can be drawn in either layout.
 #[derive(Clone, Copy)]
@@ -127,6 +117,7 @@ impl Editor {
             Tab::File => self.file_groups(context),
             Tab::Home => self.home_groups(context),
             Tab::Insert => self.insert_groups(),
+            Tab::Review => self.review_groups(),
             Tab::View => self.view_groups(context),
             Tab::Help => help_groups(),
         };
@@ -192,7 +183,7 @@ impl Editor {
                         Tool::new(
                             Icon::Path(icons::NEW_PAGE),
                             "New Document",
-                            "Start a new, empty document in its own window (Ctrl+N)",
+                            "Start a new document in its own window (Ctrl+N)",
                             Command::New,
                         )
                         .labeled(),
@@ -236,6 +227,17 @@ impl Editor {
                     )
                     .labeled(),
                 ]),
+            ),
+            Group::new(
+                "Properties",
+                Shape::Large,
+                tools([Tool::new(
+                    Icon::Path(icons::PROPERTIES),
+                    "Document Properties",
+                    "The document's properties, its dictionary, and its file's details",
+                    Command::Properties,
+                )
+                .labeled()]),
             ),
         ]
     }
@@ -338,7 +340,7 @@ impl Editor {
                 .on_selection_changed(context.callback(Msg::StyleChosen))
                 .width(150.0)
                 .vertical_alignment(VerticalAlignment::Center)
-                .tooltip("Paragraph style (Ctrl+Alt+1–6 for headings, Ctrl+Shift+N for Paragraph)"),
+                .tooltip("Headings: Ctrl+Alt+1–6. Paragraph: Ctrl+Shift+N"),
             150.0,
             vec![Entry::Submenu {
                 label: "Styles".to_string(),
@@ -561,7 +563,7 @@ impl Editor {
                         Insert::Code,
                     ),
                     insert(
-                        Icon::Path(FLOWCHART),
+                        Icon::Path(icons::FLOWCHART),
                         "Diagram",
                         "Insert a Mermaid diagram",
                         Insert::Mermaid,
@@ -605,13 +607,49 @@ impl Editor {
         ]
     }
 
-    fn view_groups(&self, context: &mut ViewContext<Self>) -> Vec<Group> {
+    /// The Review tab: the Document Editor's tools.
+    fn review_groups(&self) -> Vec<Group> {
         // Each Document Editor tool has its own button, highlighted while it is showing.
         let explorer = |icon, label, tip, tab| {
             Tool::new(icon, label, tip, Command::Explorer(tab))
                 .active(self.show_navigation && self.explorer_tab == tab)
                 .labeled()
         };
+        vec![
+            Group::new(
+                "Document Editor",
+                Shape::Large,
+                tools([
+                    explorer(
+                        Icon::Path(icons::NAVIGATION),
+                        "Navigation",
+                        "Headings: click one to go to it",
+                        ExplorerTab::Headings,
+                    ),
+                    explorer(
+                        Icon::Path(icons::FIND),
+                        "Find",
+                        "Find text on the page (Ctrl+F)",
+                        ExplorerTab::Find,
+                    ),
+                    explorer(
+                        Icon::Path(icons::REPLACE),
+                        "Replace",
+                        "Find and replace text (Ctrl+H)",
+                        ExplorerTab::Replace,
+                    ),
+                    explorer(
+                        Icon::Path(icons::PROOFING),
+                        "Spelling",
+                        "Every misspelling on the page, with suggestions",
+                        ExplorerTab::Spelling,
+                    ),
+                ]),
+            ),
+        ]
+    }
+
+    fn view_groups(&self, context: &mut ViewContext<Self>) -> Vec<Group> {
         let percent = (self.zoom * 100.0).round() as u16;
         // Page Width has its own button; while it is on, no percentage is picked, so choosing
         // one (even 100%) leaves it.
@@ -692,48 +730,6 @@ impl Editor {
                 ]),
             ),
             Group::new(
-                "Document Editor",
-                Shape::Large,
-                tools([
-                    explorer(
-                        Icon::Path(icons::NAVIGATION),
-                        "Navigation",
-                        "Headings: click one to go to it",
-                        ExplorerTab::Headings,
-                    ),
-                    explorer(
-                        Icon::Path(icons::FIND),
-                        "Find",
-                        "Find text on the page (Ctrl+F)",
-                        ExplorerTab::Find,
-                    ),
-                    explorer(
-                        Icon::Path(icons::REPLACE),
-                        "Replace",
-                        "Find and replace text (Ctrl+H)",
-                        ExplorerTab::Replace,
-                    ),
-                    explorer(
-                        Icon::Path(PROOFING),
-                        "Spelling",
-                        "Every misspelling on the page, with suggestions",
-                        ExplorerTab::Spelling,
-                    ),
-                ]),
-            ),
-            Group::new(
-                "Show",
-                Shape::Stack,
-                tools([Tool::new(
-                    Icon::Path(icons::PROPERTIES),
-                    "Properties",
-                    "The document's properties (front matter)",
-                    Command::ToggleProperties,
-                )
-                .active(self.show_properties)
-                .labeled()]),
-            ),
-            Group::new(
                 "Zoom",
                 Shape::Large,
                 vec![
@@ -771,7 +767,7 @@ impl Editor {
                     // only in the Classic ribbon.
                     Control::Tool(
                         Tool::new(
-                            Icon::Path(DARK_THEME),
+                            Icon::Path(icons::DARK_THEME),
                             "Switch Background",
                             "Switch Background: show the page dark, or white again. The saved \
                              page is not changed",

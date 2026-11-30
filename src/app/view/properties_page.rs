@@ -1,0 +1,223 @@
+//! Settings › Document Properties: the open document's own properties (front matter) and its
+//! dictionary on the left, and what Windows knows about its file on the right. The Document
+//! Properties button on the File tab opens it.
+
+use super::settings_page::{card_border, category_page, section};
+use super::*;
+
+/// The room between the two columns.
+const COLUMN_SPACING: f64 = 16.0;
+/// Narrower windows show the columns one under the other.
+const TWO_COLUMNS_WINDOW: f64 = 860.0;
+
+impl Editor {
+    pub(super) fn properties_page(&self, context: &mut ViewContext<Self>) -> View {
+        let custom = StackPanel::new().spacing(4.0).children((
+            section("Custom properties"),
+            self.custom_properties(context),
+            section("Dictionary"),
+            self.dictionary_card(context),
+        ));
+        let file = StackPanel::new()
+            .spacing(4.0)
+            .children((section("File properties"), self.file_properties()));
+        // Two thirds and one third of the page.
+        let (columns, row, column) = if self.window_width >= TWO_COLUMNS_WINDOW {
+            ([GridLength::Star(2.0), GridLength::Star(1.0)], 0, 1)
+        } else {
+            ([GridLength::STAR, GridLength::Pixel(0.0)], 1, 0)
+        };
+        category_page(
+            self.window_width,
+            "Document Properties",
+            vec![
+                Grid::new()
+                    .columns(columns)
+                    .rows([GridLength::Auto, GridLength::Auto])
+                    .column_spacing(if column == 1 { COLUMN_SPACING } else { 0.0 })
+                    .children((
+                        custom.in_row(0),
+                        Border::new().grid_row(row).grid_column(column).content(file),
+                    )),
+            ],
+        )
+    }
+
+    /// The document's front matter, without its dictionary.
+    fn custom_properties(&self, context: &mut ViewContext<Self>) -> View {
+        let note = if self.mode == Mode::Source {
+            "In the Markdown view, edit properties in the front matter between the --- lines at \
+             the top. Switch back to Visual to edit them here."
+        } else if self.path.is_none() {
+            "No saved document is open yet. Open a document to see its properties here, or add \
+             some now and they will be included when you save this one."
+        } else {
+            "Saved with the document, as YAML front matter at the top of the file."
+        };
+        if matches!(self.properties, Properties::Raw(_)) && self.mode == Mode::Visual {
+            leave_spelling_alone(context, "yaml-box", &self.yaml_box);
+        }
+        let (body, can_add): (View, bool) = match &self.properties {
+            _ if self.mode == Mode::Source => (View::empty(), false),
+            Properties::Raw(yaml) => (
+                TextBox::new()
+                    .element_ref(&self.yaml_box)
+                    // As the text box ends its lines.
+                    .text(dictionary::without(yaml).replace('\n', "\r"))
+                    .accepts_return(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .min_height(160.0)
+                    .on_text_changed(context.callback(Msg::RawProperties))
+                    .slot(TextBoxSlot::Header, "YAML"),
+                false,
+            ),
+            Properties::Entries(entries)
+                if entries.iter().any(|entry| !dictionary::is_key(&entry.key)) =>
+            {
+                let rows = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| !dictionary::is_key(&entry.key))
+                    .map(|(index, entry)| (index as u64, property_row(context, index, entry)))
+                    .collect::<Vec<_>>();
+                (StackPanel::new().spacing(6.0).keyed_children(rows), true)
+            }
+            _ => (caption("No custom properties have been added."), true),
+        };
+        let add: View = if can_add {
+            Button::new()
+                .on_click(context.message(Msg::AddProperty))
+                .content("Add property")
+        } else {
+            View::empty()
+        };
+        card_border().content(
+            StackPanel::new()
+                .spacing(12.0)
+                .children((description(note), body, add)),
+        )
+    }
+
+    /// How the dictionary works, and the button that opens it.
+    fn dictionary_card(&self, context: &mut ViewContext<Self>) -> View {
+        let count = match self.ignored_words.len() {
+            0 => "No words yet.".to_string(),
+            1 => "1 word.".to_string(),
+            count => format!("{count} words."),
+        };
+        card_border().content(
+            StackPanel::new().spacing(12.0).children((
+                description(
+                    "Words in this document's dictionary are not marked as misspelled. Choosing \
+                     Ignore all in the Spelling pane adds a word, and so does Ignore once every \
+                     instance of it is ignored.",
+                ),
+                description(
+                    "The dictionary is unique to SharePoint Article Manager; other apps do \
+                     not use it to check spelling. The ignored words are stored in the document \
+                     itself, in a custom property named \"Dictionary\", separated by semicolons. \
+                     They stay with the document and do not affect others.",
+                ),
+                caption(&count),
+                Button::new()
+                    .on_click(context.message(Msg::EditDictionary))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                path_icon(icons::DICTIONARY, 20.0),
+                                TextBlock::new()
+                                    .text("Edit Dictionary")
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                    ),
+            )),
+        )
+    }
+
+    /// What Windows knows about the file.
+    fn file_properties(&self) -> View {
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        if let Some(path) = &self.path {
+            rows.push(("Name", file_name(path)));
+            if let Some(folder) = path.parent() {
+                rows.push(("Location", folder.display().to_string()));
+            }
+        }
+        if let Some(info) = &self.file_info {
+            rows.push(("Size", info.size.clone()));
+            rows.extend(info.created.clone().map(|time| ("Date created", time)));
+            rows.extend(info.modified.clone().map(|time| ("Date modified", time)));
+            rows.push(("Read-only", if info.read_only { "Yes" } else { "No" }.into()));
+        }
+        if self.path.is_some()
+            && let Some(words) = self.words
+        {
+            rows.push(("Words", file_info::grouped(words)));
+        }
+        let note: View = match (&self.path, &self.file_info) {
+            (None, _) => description(
+                "No file yet. Once a document is opened or saved, its name, location, size and \
+                 dates show here.",
+            ),
+            (Some(_), None) => description("The file's details could not be read."),
+            _ => View::empty(),
+        };
+        card_border().content(
+            StackPanel::new().children((
+                note,
+                StackPanel::new().spacing(12.0).keyed_children(
+                    rows.into_iter()
+                        .map(|(label, value)| {
+                            (
+                                label,
+                                StackPanel::new().spacing(2.0).children((
+                                    description(label),
+                                    TextBlock::new()
+                                        .text(value)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                )),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            )),
+        )
+    }
+}
+
+/// A property's name and value, and a button to remove it.
+fn property_row(context: &mut ViewContext<Editor>, index: usize, entry: &Property) -> View {
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Star(2.0), GridLength::Auto])
+        .column_spacing(8.0)
+        .children((
+            TextBox::new()
+                .text(entry.key.clone())
+                .placeholder_text("Name")
+                .on_text_changed(context.callback(move |text| Msg::PropertyKey(index, text)))
+                .grid_column(0),
+            TextBox::new()
+                .text(entry.value.clone())
+                .placeholder_text("Value")
+                .on_text_changed(context.callback(move |text| Msg::PropertyValue(index, text)))
+                .grid_column(1),
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(context.message(Msg::RemoveProperty(index)))
+                .content(symbol(Symbol::Delete))
+                .tooltip("Remove property")
+                .in_column(2),
+        ))
+}
+
+/// Small, muted text, as a setting's description.
+fn description(text: &str) -> View {
+    TextBlock::new()
+        .text(text)
+        .font_size(12.0)
+        .foreground(MUTED)
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
+}

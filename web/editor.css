@@ -23,6 +23,7 @@
   --selected: #c7e0f4;
   --find: #fde68a;
   --find-current: #f59e0b;
+  --misspelled: #d13438;
   --accent: #0f6cbd;
   font-size: calc(16px * var(--zoom));
 }
@@ -45,6 +46,7 @@
   --selected: #264f78;
   --find: #6b5e00;
   --find-current: #b45309;
+  --misspelled: #ff6b6b;
 }
 
 html, body {
@@ -173,6 +175,15 @@ html, body {
 }
 .table-tools[hidden] { display: none; }
 
+/* Misspellings: the app's own, in place of the browser's. Those come and go as the browser
+ * likes, and do not know the document's dictionary. (It still checks, for its menu.) */
+.misspelled {
+  text-decoration: underline wavy var(--misspelled) 1px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.15em;
+}
+::spelling-error { text-decoration: none; }
+
 /* Search results and the current one */
 .find-match { background: var(--find); border-radius: 2px; }
 .find-current { background: var(--find-current); color: #000; border-radius: 2px; }
@@ -290,6 +301,25 @@ button.remove { margin-left: auto; }
 
 /* ---------------------------------------------------------------- the Markdown source */
 
+.source-view { position: relative; }
+
+/* A text box cannot have parts of its text underlined, so a copy of the text lies over it, clear
+ * but for the underlines. It must be laid out exactly as the text box is. */
+#source-spelling {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: transparent;
+}
+#source-spelling[hidden] { display: none; }
+::highlight(misspelled) {
+  text-decoration: underline wavy var(--misspelled) 1px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.15em;
+}
+
 #source {
   display: block;
   box-sizing: border-box;
@@ -302,6 +332,8 @@ button.remove { margin-left: auto; }
   padding: 0;
   background: transparent;
   color: var(--text);
+}
+#source, #source-spelling {
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 0.8333rem;
   line-height: 1.5;

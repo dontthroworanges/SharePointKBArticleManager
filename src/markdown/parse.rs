@@ -491,7 +491,7 @@ pub(crate) fn parse_media(line: &str) -> Option<Media> {
     Some(Media { attributes })
 }
 
-fn is_media_line(line: &str) -> bool {
+pub(super) fn is_media_line(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.starts_with(":::image")
         && trimmed.ends_with(":::")

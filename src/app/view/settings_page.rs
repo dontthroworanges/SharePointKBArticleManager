@@ -7,11 +7,20 @@ use super::*;
 
 /// The width of the categories pane.
 const PANE_LENGTH: f64 = 280.0;
+/// The room for the line below the document's category, besides the gap between items.
+const DIVIDER_ROOM: f64 = 9.0;
+/// WinUI's categories pane: where the icons start, the gap between two items, and where the first
+/// one ends.
+const ICON_INSET: f64 = 18.0;
+const ITEM_GAP: f64 = 4.0;
+const FIRST_ITEM_END: f64 = 42.0;
 /// The room either side of a category's page.
 const PAGE_MARGIN: f64 = 40.0;
 /// The widest a category's page grows; past this it is centered in the space beside the
 /// categories, as in Windows 11 Settings.
 const PAGE_MAX_WIDTH: f64 = 1000.0;
+/// In a very narrow window, the page is cut off rather than squeezed further.
+const PAGE_MIN_WIDTH: f64 = 200.0;
 
 impl Editor {
     pub(in crate::app) fn settings_page(
@@ -22,11 +31,19 @@ impl Editor {
         let items = SETTINGS_CATEGORIES.iter().map(|&(tag, name, item)| {
             let icon = match item {
                 SettingsCategory::Options => icons::OPTIONS,
+                SettingsCategory::Properties => icons::PROPERTIES,
                 SettingsCategory::About => icons::INFO,
+            };
+            // Room for the line between the document's category and the app's.
+            let above = if item == SettingsCategory::Options {
+                DIVIDER_ROOM
+            } else {
+                0.0
             };
             (
                 tag,
                 NavigationViewItem::new()
+                    .margin(Thickness::new(0.0, above, 0.0, 0.0))
                     .tag(tag)
                     .is_selected(item == category)
                     .slots([
@@ -37,9 +54,10 @@ impl Editor {
         });
         let page = match category {
             SettingsCategory::Options => self.options_page(context),
-            SettingsCategory::About => about_page(),
+            SettingsCategory::Properties => self.properties_page(context),
+            SettingsCategory::About => about_page(self.window_width),
         };
-        NavigationView::new()
+        let categories = NavigationView::new()
             .pane_display_mode(NavigationViewPaneDisplayMode::Left)
             .is_pane_open(true)
             .is_pane_toggle_button_visible(false)
@@ -51,7 +69,23 @@ impl Editor {
             .slots([
                 SlotView::collection(NavigationViewSlot::MenuItems, items),
                 SlotView::new(NavigationViewSlot::Content, page),
-            ])
+            ]);
+        // Reactor has no NavigationViewItemSeparator, so the line is drawn over the pane, in
+        // the middle of the room left for it: from where the icons start, and as far from the
+        // pane's other side.
+        let divider = Border::new()
+            .background(DIVIDER)
+            .width(PANE_LENGTH - 2.0 * ICON_INSET)
+            .height(1.0)
+            .margin(Thickness::new(
+                ICON_INSET,
+                FIRST_ITEM_END + (ITEM_GAP + DIVIDER_ROOM) / 2.0,
+                0.0,
+                0.0,
+            ))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .vertical_alignment(VerticalAlignment::Top);
+        Grid::new().children((categories, divider))
     }
 
     fn options_page(&self, context: &mut ViewContext<Self>) -> View {
@@ -62,6 +96,7 @@ impl Editor {
             .iter()
             .position(|&(_, size)| size == self.options.paragraph_size);
         category_page(
+            self.window_width,
             "Options",
             vec![
                 section("Files"),
@@ -135,8 +170,9 @@ impl Editor {
 }
 
 /// Settings › About: what was the About box. Help › About opens it.
-fn about_page() -> View {
+fn about_page(window_width: f64) -> View {
     category_page(
+        window_width,
         "About",
         vec![
             app_card(),
@@ -163,12 +199,7 @@ fn about_page() -> View {
 
 /// The app's icon, name and version, on a card like a setting's.
 fn app_card() -> View {
-    Border::new()
-        .background(ThemeBrush::CardBackground)
-        .border_brush(ThemeBrush::CardStroke)
-        .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(6.0))
-        .padding(Thickness::new(16.0, 12.0, 16.0, 12.0))
+    card_border()
         .min_height(68.0)
         .content(
             StackPanel::new()
@@ -197,9 +228,12 @@ fn app_card() -> View {
 
 /// A category: its name as a large header, then its sections and cards, all left-aligned in
 /// one column. As in Windows 11 Settings, the column fills the space beside the categories up
-/// to a limit, then stays centered in it (WinUI centers a stretched element that its maximum
-/// width holds back).
-fn category_page(title: &str, children: Vec<View>) -> View {
+/// to a limit, then stays centered in it. Its width is worked out here: WinUI puts a stretched
+/// element that has a maximum width off center, by an amount that depends on what is in it, so
+/// each category would be in a different place.
+pub(super) fn category_page(window_width: f64, title: &str, children: Vec<View>) -> View {
+    let room = window_width - PANE_LENGTH - 2.0 * PAGE_MARGIN;
+    let width = room.clamp(PAGE_MIN_WIDTH, PAGE_MAX_WIDTH);
     let header = TextBlock::new()
         .text(title)
         .font_size(28.0)
@@ -216,14 +250,14 @@ fn category_page(title: &str, children: Vec<View>) -> View {
             StackPanel::new()
                 .spacing(4.0)
                 .margin(Thickness::new(PAGE_MARGIN, 32.0, PAGE_MARGIN, 32.0))
-                .max_width(PAGE_MAX_WIDTH)
-                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .width(width)
+                .horizontal_alignment(HorizontalAlignment::Center)
                 .keyed_children(rows),
         )
 }
 
 /// A heading over a group of cards.
-fn section(title: &str) -> View {
+pub(super) fn section(title: &str) -> View {
     TextBlock::new()
         .text(title)
         .font_size(14.0)
@@ -256,6 +290,16 @@ fn toggle(on: bool, toggled: Callback<bool>) -> View {
         .into()
 }
 
+/// A card, without anything on it.
+pub(super) fn card_border() -> Border {
+    Border::new()
+        .background(ThemeBrush::CardBackground)
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(6.0))
+        .padding(Thickness::new(16.0, 12.0, 16.0, 12.0))
+}
+
 /// One setting: its name and description on the left, its control on the right.
 fn card(title: &str, description: &str, control: View) -> View {
     let text = StackPanel::new()
@@ -270,12 +314,7 @@ fn card(title: &str, description: &str, control: View) -> View {
                 .foreground(MUTED)
                 .text_wrapping(TextWrapping::Wrap),
         ));
-    Border::new()
-        .background(ThemeBrush::CardBackground)
-        .border_brush(ThemeBrush::CardStroke)
-        .border_thickness(Thickness::uniform(1.0))
-        .corner_radius(CornerRadius::uniform(6.0))
-        .padding(Thickness::new(16.0, 12.0, 16.0, 12.0))
+    card_border()
         .min_height(68.0)
         .content(
             Grid::new()

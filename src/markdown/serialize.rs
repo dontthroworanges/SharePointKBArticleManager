@@ -17,7 +17,11 @@ pub fn serialize(document: &Document) -> String {
             }
             output.push_str("---\n\n");
         }
-        Properties::Raw(yaml) => output.push_str(&format!("---\n{}\n---\n\n", yaml.trim_end())),
+        Properties::Raw(yaml) => {
+            // A text box separates its lines with carriage returns.
+            let yaml = yaml.replace("\r\n", "\n").replace('\r', "\n");
+            output.push_str(&format!("---\n{}\n---\n\n", yaml.trim_end()));
+        }
     }
 
     let mut lists = ListState::default();

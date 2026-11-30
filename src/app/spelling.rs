@@ -1,7 +1,8 @@
-//! Spelling, through the Windows spell checker, for the Document Editor's Spelling pane.
+//! Spelling, through the Windows spell checker, for the red underlines in the page and the
+//! Document Editor's Spelling pane.
 //!
-//! The page's red squiggles cannot be read back, so the page sends its prose as runs of text
-//! at their positions, each paragraph goes to the checker (ISpellChecker, from the Windows
+//! The browser's own underlines come and go as it likes and cannot be read back, so the page
+//! sends its prose (or, from the Markdown view, its Markdown) as runs of text at their positions, each paragraph goes to the checker (ISpellChecker, from the Windows
 //! spell checking API), and each misspelling is placed back in the page from the positions
 //! its text came with.
 //!
@@ -10,6 +11,7 @@
 //! thread, each word is looked up once, paragraphs that have not changed are not checked again,
 //! and the misspellings are listed before all their suggestions are in.
 
+use crate::markdown::prose;
 use crate::winui as native;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,7 +26,7 @@ const CLSCTX_INPROC_SERVER: u32 = 1;
 /// The most suggestions offered for one word, as in Word's Editor pane.
 const MAX_SUGGESTIONS: usize = 3;
 /// How long to look up suggestions before the results so far are shown.
-const ROUND: Duration = Duration::from_millis(500);
+pub const ROUND: Duration = Duration::from_millis(500);
 
 struct Checker(native::ISpellChecker);
 
@@ -47,12 +49,13 @@ struct State {
 
 impl Speller {
     /// Every misspelling in `blocks` (see `check_blocks`), with the suggestions there is time
-    /// for in this round. For a background thread; `None` if `cancelled` before it is done.
+    /// for in `round`. For a background thread; `None` if `cancelled` before it is done.
     /// `afresh`: check every paragraph again, as a word may have been added to the dictionary.
     pub fn check(
         &self,
         blocks: &serde_json::Value,
         afresh: bool,
+        round: Duration,
         cancelled: impl Fn() -> bool,
     ) -> Option<Result<Found>> {
         // One check at a time: one that was cancelled stops at its next paragraph or word.
@@ -99,11 +102,17 @@ impl Speller {
         // Paragraphs no longer in the page are forgotten.
         state.paragraphs = checked;
         // The list comes first: no suggestions are looked up in an opening round.
-        let deadline = Instant::now() + if afresh { Duration::ZERO } else { ROUND };
+        let deadline = Instant::now() + if afresh { Duration::ZERO } else { round };
         let mut more = false;
         for issue in &mut issues {
             if cancelled() {
                 return None;
+            }
+            // A word with Markdown inside it ("Share**Pont**") is left to the user: replacing
+            // it would lose the Markdown.
+            if issue.is_split() {
+                issue.suggestions.clear();
+                continue;
             }
             if !state.suggestions.contains_key(&issue.word) {
                 if Instant::now() >= deadline {
@@ -275,16 +284,38 @@ pub struct Issue {
     pub after: String,
 }
 
+impl Issue {
+    /// There is more than the word itself between its ends.
+    fn is_split(&self) -> bool {
+        (self.end - self.start) as usize != self.word.encode_utf16().count()
+    }
+}
+
+/// The prose of the Markdown view's text, as `check_blocks` takes it.
+pub fn source_blocks(markdown: &str) -> serde_json::Value {
+    prose(markdown)
+        .into_iter()
+        .map(|runs| {
+            runs.into_iter()
+                .map(|run| {
+                    serde_json::json!({ "pos": run.pos, "text": run.text, "joined": run.joined })
+                })
+                .collect::<serde_json::Value>()
+        })
+        .collect()
+}
+
 /// Every misspelling in the page's prose, in order. `blocks` is what the page sends: for each
-/// paragraph, its runs of text as `{pos, text}` (see `textBlocks` in `web/editor.js`). `check`
-/// finds the misspellings in a paragraph's text, or returns `None` to stop.
+/// paragraph, its runs of text as `{pos, text}` (see `textBlocks` in `web/editor.js`), and
+/// `joined` if only Markdown is between a run and the one before. `check` finds the misspellings
+/// in a paragraph's text, or returns `None` to stop.
 fn check_blocks(
     blocks: &serde_json::Value,
     mut check: impl FnMut(&str) -> Result<Option<Vec<Misspelling>>>,
 ) -> Result<Option<Vec<Issue>>> {
     let mut issues = Vec::new();
     for block in blocks.as_array().into_iter().flatten() {
-        let runs: Vec<(i32, Vec<u16>)> = block
+        let runs: Vec<(i32, Vec<u16>, bool)> = block
             .as_array()
             .into_iter()
             .flatten()
@@ -292,6 +323,7 @@ fn check_blocks(
                 Some((
                     run["pos"].as_i64()? as i32,
                     run["text"].as_str()?.encode_utf16().collect(),
+                    run["joined"].as_bool().unwrap_or(false),
                 ))
             })
             .collect();
@@ -357,12 +389,12 @@ struct Paragraph {
 }
 
 impl Paragraph {
-    fn new(runs: &[(i32, Vec<u16>)]) -> Self {
+    fn new(runs: &[(i32, Vec<u16>, bool)]) -> Self {
         let mut units = Vec::new();
         let mut positions = Vec::new();
         let mut next = None;
-        for (pos, text) in runs {
-            if next.is_some_and(|next| next != *pos) {
+        for (pos, text, joined) in runs {
+            if !joined && next.is_some_and(|next| next != *pos) {
                 units.push(u16::from(b' '));
                 positions.push(None);
             }
@@ -424,7 +456,7 @@ mod tests {
         ]);
         let speller = Speller::default();
         // No spell checker on this machine: nothing to test.
-        let Some(Ok(first)) = speller.check(&blocks, true, || false) else {
+        let Some(Ok(first)) = speller.check(&blocks, true, ROUND, || false) else {
             return;
         };
         let places = |found: &Found| -> Vec<_> {
@@ -434,24 +466,41 @@ mod tests {
         // The words at once, then their suggestions.
         assert_eq!(places(&first), [(4, 11), (23, 30)]);
         assert!(first.more && first.issues.iter().all(|issue| issue.pending));
-        let Some(Ok(second)) = speller.check(&blocks, false, || false) else {
+        let Some(Ok(second)) = speller.check(&blocks, false, ROUND, || false) else {
             panic!("the checker worked before");
         };
         assert_eq!(places(&second), places(&first));
         assert!(!second.more && second.issues.iter().all(|issue| !issue.pending));
         assert!(second.issues[1].suggestions.contains(&"receive".to_string()));
         assert_eq!(speller.0.lock().unwrap().paragraphs.len(), 2);
-        assert!(speller.check(&blocks, true, || true).is_none());
+        assert!(speller.check(&blocks, true, ROUND, || true).is_none());
+    }
+
+    #[test]
+    fn markdown_is_checked_where_it_is_written() {
+        let blocks =
+            source_blocks("---\nname: teh\n---\n\nWe **recieve** `teh` and rec**ieve**.\n");
+        let speller = Speller::default();
+        _ = speller.check(&blocks, true, ROUND, || false);
+        // No spell checker on this machine: nothing to test.
+        let Some(Ok(found)) = speller.check(&blocks, false, ROUND * 4, || false) else {
+            return;
+        };
+        let places: Vec<_> = found.issues.iter().map(|i| (i.start, i.end)).collect();
+        assert_eq!(places, [(24, 31), (44, 53)]);
+        assert!(found.issues[0].suggestions.contains(&"receive".to_string()));
+        // Its correction would have to go around the Markdown.
+        assert!(found.issues[1].suggestions.is_empty() && !found.issues[1].pending);
     }
 
     #[test]
     fn runs_keep_their_positions_and_gaps_become_spaces() {
         let runs = vec![
-            (1, "Hello ".encode_utf16().collect()),
-            (7, "wor".encode_utf16().collect()),
-            (10, "ld".encode_utf16().collect()),
+            (1, "Hello ".encode_utf16().collect(), false),
+            (7, "wor".encode_utf16().collect(), false),
+            (10, "ld".encode_utf16().collect(), false),
             // After a line break (one position).
-            (13, "again".encode_utf16().collect()),
+            (13, "again".encode_utf16().collect(), false),
         ];
         let paragraph = Paragraph::new(&runs);
         assert_eq!(String::from_utf16_lossy(&paragraph.units), "Hello world again");

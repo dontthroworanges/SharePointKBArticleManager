@@ -1,5 +1,6 @@
 Microsoft.UI.Text
 Microsoft.UI.Xaml.Controls.IRichEditBox::{TextDocument, DisabledFormattingAccelerators, IsSpellCheckEnabled, ClipboardCopyFormat, SelectionChanged, TextChanged, Paste, SelectionFlyout}
+Microsoft.UI.Xaml.Controls.ITextBox::{IsSpellCheckEnabled}
 Microsoft.UI.Xaml.Controls.DisabledFormattingAccelerators
 Microsoft.UI.Xaml.Controls.RichEditClipboardFormat
 Microsoft.UI.Xaml.Controls.TextControlPasteEventHandler

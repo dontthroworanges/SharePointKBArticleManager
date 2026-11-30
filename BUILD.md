@@ -38,7 +38,7 @@ Every element from Microsoft's [Create and edit a SharePoint Knowledge Base manu
 | Code blocks, Mermaid diagrams | Insert › Code block / Diagram |
 | Display math `$$ … $$` | Insert › Equation |
 | Horizontal rule | Insert › Divider |
-| Properties (YAML front matter) | View › Properties |
+| Document properties: custom properties (YAML front matter), the document's dictionary of ignored spellings (Edit Dictionary), and the file's size and dates | File › Document Properties, which opens Settings › Document Properties |
 | Markdown source | View › Markdown, or the Visual / Markdown buttons beside the zoom in the status bar |
 | Word count | Left of the status bar: the words on the page, updated as you type. Equations, pictures and properties are not counted |
 | Zoom 10–500% | Status bar slider, View › Zoom, Ctrl++ / Ctrl+- / Ctrl+0, Ctrl+mouse wheel over the page |
@@ -49,13 +49,13 @@ Every element from Microsoft's [Create and edit a SharePoint Knowledge Base manu
 | SharePoint look | The page uses SharePoint's modern-page type: Segoe UI, 14px body text (14, 16 or 18px in Settings › Options), 28/24/20/18px semibold headings with a rule under Heading 1 and 2, #323130 text and #0078D4 links |
 | Dark page | View › Switch Background, as in Word: the page goes dark. The saved file is unchanged |
 | Remembered between sessions | Window position and size (and whether it was maximized), theme, ribbon layout, Switch Background, the Document Editor's width and the choices in Settings (including Always show the Document Editor), in `%APPDATA%\SharePoint Article Manager\settings.txt` (settings saved under the app's old name, KB Page Editor, are picked up) |
-| Title bar | The app's name and version at the left; the open document's name centered, followed by "(Unsaved)" when it has changes, or a yellow badge like a SharePoint column pill (Settings › Options › Unsaved badge). File › Save is greyed out while the file is up to date. File is a ribbon tab (New Document, Open, Rename, Save, Save As) like Home, Insert and View. File › New Document (Ctrl+N) opens a new window and leaves the current document open. File › Rename renames the open file in its folder, in a dialog; without an extension the name keeps the file's own (.md) |
+| Title bar | The app's name and version at the left; the open document's name centered, followed by "(Unsaved)" when it has changes, or a yellow badge like a SharePoint column pill (Settings › Options › Unsaved badge). For two seconds after a save, a green "Saved" tag follows the name (less if the page is changed or another document is opened first). File › Save is greyed out while the file is up to date. File is a ribbon tab (New Document, Open, Rename, Save, Save As) like Home, Insert, Review, View and Properties. File › New Document (Ctrl+N) opens a new window and leaves the current document open. File › Rename renames the open file in its folder, in a dialog; without an extension the name keeps the file's own (.md) |
 | Right-click menu | The page's own menu: spelling suggestions, Cut, Copy, Paste and Select All |
 | Help | Help › About: opens Settings › About (version, description and a link to the project on GitHub). Help › Microsoft Resources: opens Microsoft's guide to creating and editing knowledge base articles in the browser |
 | Settings | The gear at the right end of the tabs shows Settings over the whole window below the title bar, as in Notepad; the back arrow at the top left of the title bar returns to the page. Categories run down the left, as in Windows 11 Settings: Options and About. Options › Always show the Document Editor opens the Document Editor pane at every start (it can still be closed while working). Options › Show heading styles in Navigation adds each heading's style, such as (H2), in grey after its name in the Navigation pane. Options › Space below the cursor keeps blank page below the line being typed (none, a quarter, a third or half the window; a third by default) |
-| Document Editor: Navigation (heading outline: click to jump, collapse), Find (click a result to go to it), Replace, Spelling. Searching for "text" in quotes finds exactly that: same case, not inside a longer word. text* finds the words that start with it, to their ends; drag its right edge to resize (tools that no longer fit move into a "…" menu) | View › Navigation / Find / Replace / Spelling (each opens its tool; click again to close), Ctrl+F, Ctrl+H |
+| Document Editor: Navigation (heading outline: click to jump, collapse), Find (click a result to go to it), Replace, Spelling. Searching for "text" in quotes finds exactly that: same case, not inside a longer word. text* finds the words that start with it, to their ends; drag its right edge to resize (tools that no longer fit move into a "…" menu) | Review › Navigation / Find / Replace / Spelling (each opens its tool; click again to close), Ctrl+F, Ctrl+H |
 | Change heading styles in Navigation | Ctrl+click or Shift+click headings in the Document Editor's Navigation pane to select several, then right-click one of them and choose Heading 1–6 or Paragraph, or choose it in Home › Styles. A click or typing in the page ends the selection. Right-clicking a heading that is not selected changes that one. Works in the visual and Markdown views; one Undo takes it back |
-| Spell check | Windows spell checker: red squiggles in the page; right-click for suggestions and Add to dictionary. Document Editor › Spelling lists every misspelling (not in code or math) with suggestions (the words are listed at once, with a progress ring while suggestions are still being found): Change, Change all (that word only), Ignore, Ignore all, Apply all |
+| Spell check | Windows spell checker: misspellings are underlined in red in the visual and Markdown views (the word being typed once you move on); right-click in the visual view for suggestions and Add to dictionary. Document Editor › Spelling lists every misspelling (not in code or math) with suggestions (the words are listed at once, with a progress ring while suggestions are still being found): Change, Change all (that word only), Ignore, Ignore all, Apply all. Ignored words are kept in the document's own `Dictionary` property (`Dictionary: Contoso; Fabrikam`). Ignore skips one instance until the document is closed; once every instance is ignored, the word goes in the dictionary |
 
 ### Standard editing keys
 
@@ -82,10 +82,13 @@ src/
   app/mod.rs         editor state, commands, files, dialogs (windows-reactor component)
   app/page.rs        the page's WebView2: its settings, files and message channel
   app/keys.rs        window-wide shortcuts while focus is in the ribbon or the panes
-  app/view.rs        ribbon, page, properties pane, status bar
+  app/view.rs        ribbon, page, Document Editor, status bar
   app/view/ribbon.rs each tab's commands as named groups, drawn as the single-line or Classic ribbon
   app/heading_selection.rs, app/heading_menu.rs   the Navigation pane's selection and right-click menu
-  app/spelling.rs    the Windows spell checker, for the Spelling pane
+  app/spelling.rs    the Windows spell checker, for the underlines and the Spelling pane
+  app/dictionary.rs  the document's ignored words, in its front matter
+  app/view/properties_page.rs  Settings › Document Properties
+  app/file_info.rs   the file's size and dates, for Document Properties
   app/settings.rs    what is remembered between sessions (window placement, View choices)
   app/view/settings_page.rs Settings: Options and About (gear at the right of the tabs)
   app/styles_box.rs  the Styles box list, each style in its own look

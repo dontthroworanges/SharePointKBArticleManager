@@ -10,7 +10,10 @@
 //   visual                        show the visual view again, as it was
 //   settings {zoom, fit, darkPage, bodyPx, cursorSpace, windowDark, accent}
 //   command {name, ...}           an editing command (see `commands`)
-//   get {id, what}                reply {id, doc | markdown | blocks}
+//   get {id, what}                reply {id, doc | markdown | blocks}; `spelling` is what there is
+//                                 to check in the view that is showing: blocks or markdown
+//   spelling {check, words: [[from, to, word]]}  underline the misspellings found in what get
+//                                 `check` replied with, if it has not changed since
 //   find {query, matchCase, wholeWords}   ("exact" and prefix* searches: `searchPattern`)
 //   select {from, to, ratio}      select a range and scroll it `ratio` down the window
 //   replace {changes: [[from, to, text, expected?]]}  (left alone unless `expected` is there)
@@ -19,7 +22,7 @@
 //   saved · focus
 //   watchUse {on}                 send `used` at the next click or key in the page
 // To the app
-//   ready · changed · used · idle {outline | source, words} · state {...} · reply {...} · matches {...}
+//   ready · changed · used · respell · idle {outline | source, words} · state {...} · reply {...} · matches {...}
 //   shortcut {name} · wheel {delta} · openUrl {href} · editMedia {pos, attributes} · log {text}
 
 import {
@@ -403,6 +406,43 @@ const FindHighlights = Extension.create({
   },
 });
 
+// ---------------------------------------------------------------- misspellings
+
+const spellingKey = new PluginKey('spelling');
+/** Underlines the misspellings the app found. They move with the text until it is checked again.
+ * The one at the end of which the user is typing waits until they have moved on: it may not be
+ * the whole word yet. */
+const SpellingUnderlines = Extension.create({
+  name: 'spellingUnderlines',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: spellingKey,
+      state: {
+        init: () => ({ all: DecorationSet.empty, shown: DecorationSet.empty, typing: null }),
+        apply(tr, old) {
+          const words = tr.getMeta(spellingKey);
+          if (!words && !tr.docChanged && !tr.selectionSet) return old;
+          let { all, typing } = old;
+          if (words) {
+            all = DecorationSet.create(tr.doc, words.map(({ from, to }) =>
+              Decoration.inline(from, to, { class: 'misspelled' })));
+          } else if (tr.docChanged) {
+            all = all.map(tr.mapping, tr.doc);
+          }
+          // Undo is not typing.
+          if (tr.docChanged) {
+            const typed = tr.selection.empty && !tr.getMeta('history$');
+            typing = typed ? tr.selection.head : null;
+          } else if (tr.selectionSet && tr.selection.head !== typing) typing = null;
+          const waiting = typing === null ? [] : all.find(typing, typing).filter((word) => word.to === typing);
+          return { all, shown: waiting.length ? all.remove(waiting) : all, typing };
+        },
+      },
+      props: { decorations: (state) => spellingKey.getState(state).shown },
+    })];
+  },
+});
+
 // ---------------------------------------------------------------- the editor
 
 const extensions = [
@@ -430,6 +470,7 @@ const extensions = [
   Media,
   WordKeys,
   FindHighlights,
+  SpellingUnderlines,
   Placeholder.configure({ placeholder: 'Start writing your document...' }),
 ];
 
@@ -452,10 +493,15 @@ function open(doc) {
   editor?.destroy();
   dirty = false;
   reachRoom = false;
+  // Tiptap keeps a paragraph at the end of the page, to type in after a table or a list, say. Left
+  // to add it, it would do so as an edit, and a page just opened would have unsaved changes.
+  // (An empty paragraph is not saved.)
+  const content = doc.content || [];
+  const ends = content[content.length - 1]?.type === 'paragraph';
   editor = new Editor({
     element: visual,
     extensions,
-    content: doc,
+    content: ends ? doc : { ...doc, content: [...content, { type: 'paragraph' }] },
     enableContentCheck: true,
     onContentError: ({ error }) => log(`content error: ${error.message}`),
     editorProps: {
@@ -1150,6 +1196,7 @@ function replaceRanges(changes) {
       } else {
         const top = scrollY;
         source.value = text;
+        copySource();
         fit(source);
         source.setSelectionRange(0, 0);
         window.scrollTo(0, top);
@@ -1238,6 +1285,8 @@ function showSource(markdown) {
   tableTools.hidden = true;
   source.hidden = false;
   source.value = markdown;
+  sourceWordsTo([]);
+  spellingCopy.hidden = false;
   fit(source);
   source.focus({ preventScroll: true });
   source.setSelectionRange(0, 0);
@@ -1272,6 +1321,7 @@ function setSource(markdown) {
   else document.execCommand('delete');
   if (source.value !== markdown) {
     source.value = markdown;
+    copySource();
     fit(source);
     markDirty();
   }
@@ -1283,14 +1333,19 @@ function setSource(markdown) {
 function showVisual() {
   mode = 'visual';
   source.hidden = true;
+  spellingCopy.hidden = true;
   visual.hidden = false;
   editor?.commands.focus();
   reportState();
   sendIdle();
 }
 
-source.addEventListener('input', () => {
+source.addEventListener('input', (event) => {
   fit(source);
+  copySource();
+  typedAt = event.inputType === 'insertText' && source.selectionStart === source.selectionEnd && event.isTrusted
+    ? source.selectionEnd : null;
+  drawSourceSpelling();
   markDirty();
   scheduleIdle();
 });
@@ -1325,6 +1380,89 @@ function textBlocks() {
   });
   return blocks;
 }
+
+/** What was last sent to be checked, and by which request. */
+let checked = { id: null, content: null };
+
+/** Underlines `words` ([from, to, word]), found by the check `id`. */
+function setSpelling(id, words) {
+  // Changed since: it will be checked again, and until then the underlines move with the text.
+  if (id !== checked.id || checked.content !== searchable()) return;
+  if (mode === 'source') {
+    sourceWordsTo(words);
+  } else if (editor && !editor.view.composing) {
+    const { doc } = editor.state;
+    const meta = words
+      .map(([from, to]) => ({ from, to }))
+      .filter(({ from, to }) => from < to && to <= doc.content.size);
+    // The first check of a page without misspellings has nothing to change.
+    if (!meta.length && !spellingKey.getState(editor.state).all.find().length) return;
+    editor.view.dispatch(editor.state.tr.setMeta(spellingKey, meta).setMeta('addToHistory', false));
+  }
+}
+
+// In the Markdown view, a copy of the text over the text box has the underlines (see editor.css):
+// one text node, with ranges in it that move as the text is changed.
+const spellingCopy = document.getElementById('source-spelling');
+const copied = document.createTextNode('');
+spellingCopy.append(copied);
+const underlined = new window.Highlight();
+CSS.highlights.set('misspelled', underlined);
+let sourceRanges = [];
+/** Where the user is typing, until they move on. */
+let typedAt = null;
+
+/** Makes the same change to the copy as was made to the text. */
+function copySource() {
+  const before = copied.data;
+  const after = source.value;
+  if (before === after) return;
+  // What was typed ends at the cursor, so "lll" grows where the user typed, not at its end.
+  const tailMost = after.length - (document.activeElement === source ? source.selectionEnd : 0);
+  let tail = 0;
+  const shorter = Math.min(before.length, after.length);
+  while (tail < Math.min(shorter, tailMost) && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail += 1;
+  let from = 0;
+  while (from < shorter - tail && before[from] === after[from]) from += 1;
+  copied.replaceData(from, before.length - tail - from, after.slice(from, after.length - tail));
+}
+
+function sourceWordsTo(words) {
+  copySource();
+  sourceRanges = words.filter(([from, to]) => from < to && to <= copied.length).map(([from, to]) => {
+    const range = new Range();
+    range.setStart(copied, from);
+    range.setEnd(copied, to);
+    return range;
+  });
+  drawSourceSpelling();
+}
+
+function drawSourceSpelling() {
+  underlined.clear();
+  for (const range of sourceRanges) {
+    if (!range.collapsed && range.endOffset !== typedAt) underlined.add(range);
+  }
+}
+
+document.addEventListener('selectionchange', () => {
+  if (mode !== 'source' || typedAt === null) return;
+  if (source.selectionStart === typedAt && source.selectionEnd === typedAt) return;
+  typedAt = null;
+  drawSourceSpelling();
+});
+
+// The browser's menu can add a word to the Windows dictionary: once it has closed, the page is
+// checked again.
+let menuOpened = false;
+window.addEventListener('contextmenu', () => { menuOpened = true; });
+function menuClosed() {
+  if (!menuOpened) return;
+  menuOpened = false;
+  post({ type: 'respell' });
+}
+window.addEventListener('mousemove', menuClosed, true);
+window.addEventListener('keydown', menuClosed, true);
 
 // ---------------------------------------------------------------- keys the app handles
 
@@ -1429,7 +1567,11 @@ host?.addEventListener('message', (event) => {
     case 'get': {
       const reply = { type: 'reply', id: message.id };
       if (message.what === 'markdown') reply.markdown = source.value;
-      else if (message.what === 'blocks') reply.blocks = editor ? textBlocks() : [];
+      else if (message.what === 'spelling') {
+        checked = { id: message.id, content: searchable() };
+        if (mode === 'source') reply.markdown = source.value;
+        else reply.blocks = editor ? textBlocks() : [];
+      }
       else reply.doc = editor ? editor.getJSON() : null;
       post(reply);
       break;
@@ -1442,6 +1584,7 @@ host?.addEventListener('message', (event) => {
       break;
     }
     case 'select': select(message.from, message.to, message.ratio ?? 0.33); break;
+    case 'spelling': setSpelling(message.check, message.words || []); break;
     case 'setSource': setSource(message.markdown); break;
     case 'replace':
       replaceRanges((message.changes || []).map(([from, to, text, expected]) => ({ from, to, text, expected })));

@@ -16,8 +16,9 @@ The point of this application is to offer a simple, desktop based, Word-Like exp
 - Change the style of one or more headings from the Navigation pane
 - Find and Replace (One, All, Ignore One, Ignore All), with exact ("term") and wildcard (term*) searches
 - Word count
-- Optional SharePoint-style "Unsaved" badge (Settings)
-- Windows native spell check
+- Optional SharePoint-style "Unsaved" badge (Settings), and a brief green "Saved" tag after each save
+- Windows native spell check in the Visual and Markdown editors, with ignored words kept in each document's own `Dictionary` property
+- Document properties (YAML front matter), dictionary and file properties on one page
 - Open recent files from the File tab
 - Can be set as the default app for Markdown files (Settings)
 

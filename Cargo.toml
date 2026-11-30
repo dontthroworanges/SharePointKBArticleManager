@@ -1,6 +1,6 @@
 [package]
 name = "kb-editor"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 rust-version = "1.95"
 description = "SharePoint Article Manager: a native Markdown editor for SharePoint Knowledge Base articles"
@@ -28,6 +28,8 @@ winresource = "0.1"
 members = [".", "tools/bindgen", "tools/webview-bindgen"]
 
 # windows-reactor 0.100 only exposes RichEditBox as plain text. The vendored copy adds
-# `ElementRef::request_native_object` so the editor can reach the WinUI text object model.
+# `ElementRef::request_native_object` so the editor can reach the WinUI text object model, and
+# wraps long tooltips (`Tooltip::text`), which are cut off otherwise, and keeps all the lines of
+# a multi-line TextBox's text (`TextBoxAcceptsReturn` is set before it).
 [patch.crates-io]
 windows-reactor = { path = "vendor/windows-reactor" }

@@ -9695,6 +9695,15 @@ impl MountedPropsExt for MountedProps {
                 );
             }
             Self::TextBox(values) => {
+                // Local change: before the text, which WinUI cuts off at its first line break
+                // while the box does not accept them.
+                visit(
+                    PropertyId::TextBoxAcceptsReturn,
+                    match &values.accepts_return {
+                        Property::Inherited => None,
+                        Property::Set(value) => Some(PropertyValueRef::Bool(*value)),
+                    },
+                );
                 visit(
                     PropertyId::TextBoxText,
                     match &values.text {
@@ -9712,13 +9721,6 @@ impl MountedPropsExt for MountedProps {
                 visit(
                     PropertyId::TextBoxIsEnabled,
                     match &values.is_enabled {
-                        Property::Inherited => None,
-                        Property::Set(value) => Some(PropertyValueRef::Bool(*value)),
-                    },
-                );
-                visit(
-                    PropertyId::TextBoxAcceptsReturn,
-                    match &values.accepts_return {
                         Property::Inherited => None,
                         Property::Set(value) => Some(PropertyValueRef::Bool(*value)),
                     },

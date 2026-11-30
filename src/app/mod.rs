@@ -6,6 +6,8 @@
 //! reports edits, the selection's formatting, headings and search results.
 
 mod default_app;
+mod dictionary;
+mod file_info;
 mod heading_menu;
 mod heading_selection;
 mod keys;
@@ -47,12 +49,17 @@ pub const RIBBON_LAYOUTS: [(&str, RibbonLayout); 2] = [
     ("Single Line Ribbon", RibbonLayout::SingleLine),
 ];
 
+/// How long the "Saved" tag shows after a save.
+const SAVED_TAG_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tab {
     /// New, open and save, as a ribbon tab.
     File,
     Home,
     Insert,
+    /// The Document Editor's tools.
+    Review,
     View,
     /// Help: the About box and links to help pages.
     Help,
@@ -168,7 +175,8 @@ pub enum Command {
     Link,
     PageLink,
     Insert(Insert),
-    ToggleProperties,
+    /// File › Document Properties: Settings › Document Properties.
+    Properties,
     ToggleNavigation,
     /// Open the Document Editor on its Find or Replace tab (Ctrl+F, Ctrl+H).
     Search(ExplorerTab),
@@ -204,6 +212,8 @@ pub enum DialogKind {
     Discard(Pending),
     /// File › Rename: the new file name.
     Rename,
+    /// Document Properties › Edit Dictionary: the words, one on each line.
+    Dictionary,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -240,6 +250,8 @@ pub enum Msg {
     PropertyValue(usize, String),
     AddProperty,
     RemoveProperty(usize),
+    /// Document Properties › Edit Dictionary.
+    EditDictionary,
     RawProperties(String),
     DialogField(usize, String),
     DialogClosed(ContentDialogResult),
@@ -311,6 +323,8 @@ pub enum Msg {
     DocumentEditor(bool),
     /// Settings › Options › Unsaved badge.
     UnsavedBadge(bool),
+    /// The "Saved" tag has shown for long enough.
+    HideSavedTag,
     /// Settings › Options › Space below the cursor, by index in `CURSOR_SPACES`.
     CursorSpace(Option<usize>),
     /// Settings › Options › Paragraph font size, by index in `PARAGRAPH_SIZES`.
@@ -335,6 +349,12 @@ enum Purpose {
     ToVisual,
     /// Check its prose for spelling.
     Spelling,
+    /// Add this word to the dictionary in the Markdown view's front matter.
+    AddToDictionary(String),
+    /// Show the dictionary in the Markdown view's front matter in its dialog.
+    EditDictionary,
+    /// Make these words the dictionary in the Markdown view's front matter.
+    SetDictionary(Vec<String>),
     /// Give these headings of the Markdown view (by index, with their text) a new level, or
     /// make them paragraphs.
     HeadingLevel {
@@ -383,12 +403,15 @@ pub const PROJECT_URL: &str = "https://github.com/dontthroworanges/SharePointKBA
 /// The categories down the left of Settings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsCategory {
+    /// The open document's properties; the rest is about the app.
+    Properties,
     Options,
     About,
 }
 
 /// Settings' categories: tag, name and category.
-pub const SETTINGS_CATEGORIES: [(&str, &str, SettingsCategory); 2] = [
+pub const SETTINGS_CATEGORIES: [(&str, &str, SettingsCategory); 3] = [
+    ("properties", "Document Properties", SettingsCategory::Properties),
     ("options", "Options", SettingsCategory::Options),
     ("about", "About", SettingsCategory::About),
 ];
@@ -468,7 +491,12 @@ pub struct Editor {
     source_snapshot: Option<String>,
     tab: Tab,
     dirty: bool,
-    show_properties: bool,
+    /// The page was saved by the message being handled: show the "Saved" tag.
+    just_saved: bool,
+    /// While the "Saved" tag shows: what takes it away again.
+    saved_tag: Option<ComponentTask>,
+    /// What Windows knows about the open file, for the Document Properties page.
+    file_info: Option<file_info::FileInfo>,
     dialog: Option<Dialog>,
     /// The picture or video being edited in the dialog, with all its attributes.
     pending_media: Option<Media>,
@@ -520,17 +548,27 @@ pub struct Editor {
     last_spell_check: u64,
     /// The Spelling tab was just opened: no results yet, and nothing is taken as known.
     spelling_afresh: bool,
-    /// Every misspelling in the page, and those shown in the Spelling pane (without what the
-    /// user ignored), in page order.
+    /// Check every paragraph again at the next check: the page's own menu, which can add a word
+    /// to the Windows dictionary, was open.
+    spelling_recheck: bool,
+    /// The check `spelling_all` is from.
+    shown_spell_check: u64,
+    /// The Spelling pane was showing after the last message.
+    spelling_was_shown: bool,
+    /// Every misspelling in the page, and those underlined and shown in the Spelling pane
+    /// (without what the user ignored), in page order.
     spelling_all: Vec<spelling::Issue>,
     spelling: Rc<Vec<spelling::Issue>>,
     /// The suggestion picked for a misspelling, by its position.
     spelling_choice: HashMap<i32, usize>,
-    /// Words the user chose to ignore everywhere, and single misspellings ignored where they
-    /// are (by word and which occurrence of that word it is).
+    /// The words in the document's dictionary (see `dictionary`), and single misspellings ignored
+    /// where they are (by word and which occurrence of that word it is).
     ignored_words: HashSet<String>,
     ignored_once: HashSet<(String, usize)>,
     pub(super) search_box: ElementRef<TextBox>,
+    /// The text boxes for the dictionary and the YAML, whose text is not to be corrected.
+    pub(super) dictionary_box: ElementRef<TextBox>,
+    pub(super) yaml_box: ElementRef<TextBox>,
     /// Bumped to move focus to the search box once it is on screen.
     focus_search: u64,
     pub(super) root: ElementRef<Grid>,
@@ -713,7 +751,9 @@ impl Component for Editor {
             source_snapshot: None,
             tab: Tab::Home,
             dirty: false,
-            show_properties: false,
+            just_saved: false,
+            saved_tag: None,
+            file_info: None,
             dialog: None,
             pending_media: None,
             status: "Ready".into(),
@@ -758,12 +798,17 @@ impl Component for Editor {
             spell_check: None,
             last_spell_check: 0,
             spelling_afresh: true,
+            spelling_recheck: false,
+            shown_spell_check: 0,
+            spelling_was_shown: false,
             spelling_all: Vec::new(),
             spelling: Rc::default(),
             spelling_choice: HashMap::new(),
             ignored_words: HashSet::new(),
             ignored_once: HashSet::new(),
             search_box: ElementRef::new(),
+            dictionary_box: ElementRef::new(),
+            yaml_box: ElementRef::new(),
             focus_search: 0,
             root: ElementRef::new(),
             root_hooked: false,
@@ -794,6 +839,10 @@ impl Component for Editor {
         match path {
             Some(path) => editor.open_path(path.clone()),
             None => editor.load(Document::default()),
+        }
+        // Without a file (or if it could not be opened), opening one is the likely next step.
+        if editor.path.is_none() {
+            editor.tab = Tab::File;
         }
         // The accent can change while the app runs; the title band and highlights follow it.
         let sender = context.sender();
@@ -879,6 +928,7 @@ impl Editor {
                         Tab::File
                     }
                     "Insert" => Tab::Insert,
+                    "Review" => Tab::Review,
                     "View" => Tab::View,
                     "Help" => Tab::Help,
                     _ => Tab::Home,
@@ -909,8 +959,11 @@ impl Editor {
                     }
                     Properties::Raw(_) => {}
                 }
-                self.show_properties = true;
             }
+            Msg::EditDictionary => match self.mode {
+                Mode::Visual => self.open_dictionary(&dictionary::terms(&self.properties)),
+                Mode::Source => self.request(Purpose::EditDictionary, "markdown"),
+            },
             Msg::RemoveProperty(index) => {
                 if let Properties::Entries(entries) = &mut self.properties {
                     if index < entries.len() {
@@ -923,8 +976,12 @@ impl Editor {
                 }
             }
             Msg::RawProperties(text) => {
-                if self.properties != Properties::Raw(text.clone()) {
-                    self.properties = Properties::Raw(text);
+                // The dictionary is not in the text box, whose lines end in carriage returns.
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                if let Properties::Raw(yaml) = &mut self.properties
+                    && text != dictionary::without(yaml)
+                {
+                    *yaml = dictionary::put_back(&text, yaml);
                     self.dirty = true;
                 }
             }
@@ -955,6 +1012,8 @@ impl Editor {
                 self.focus_page();
             }
             Msg::SettingsCategory(tag) => {
+                // Another program may have changed the file.
+                self.read_file_info();
                 if let Some(&(_, _, category)) = SETTINGS_CATEGORIES
                     .iter()
                     .find(|(name, ..)| Some(*name) == tag.as_deref())
@@ -972,6 +1031,7 @@ impl Editor {
                 }
             }
             Msg::UnsavedBadge(on) => self.options.unsaved_badge = on,
+            Msg::HideSavedTag => self.saved_tag = None,
             Msg::CursorSpace(index) => {
                 if let Some(&(_, space)) = index.and_then(|index| CURSOR_SPACES.get(index)) {
                     self.options.cursor_space = space;
@@ -1109,14 +1169,18 @@ impl Editor {
             }
             Msg::SpellIgnore(index) => {
                 if let Some(key) = self.occurrence_key(index) {
+                    let word = key.0.clone();
                     self.ignored_once.insert(key);
                     self.filter_spelling();
+                    // Every instance is ignored now, so the word is.
+                    if !self.spelling.iter().any(|issue| issue.word == word) {
+                        self.ignore_word(word);
+                    }
                 }
             }
             Msg::SpellIgnoreAll(index) => {
-                if let Some(issue) = self.spelling.get(index) {
-                    self.ignored_words.insert(issue.word.clone());
-                    self.filter_spelling();
+                if let Some(word) = self.spelling.get(index).map(|issue| issue.word.clone()) {
+                    self.ignore_word(word);
                 }
             }
             Msg::SpellApplyAll => {
@@ -1145,6 +1209,17 @@ impl Editor {
                 self.selected_headings.keep_visible(&visible);
             }
         }
+        // The Markdown view has its properties in its text (see `from_page`).
+        if self.mode == Mode::Visual {
+            self.set_dictionary(dictionary::terms(&self.properties));
+        }
+        let spelling_shown = self.spelling_shown();
+        if spelling_shown && !self.spelling_was_shown && self.spell_check.is_none() {
+            // For the suggestions, which are only looked up for the pane.
+            self.check_spelling();
+        }
+        self.spelling_was_shown = spelling_shown;
+        self.update_saved_tag(context);
         self.sync_page();
         self.close_guard.dirty.set(self.dirty);
         self.remember_choices();
@@ -1254,7 +1329,8 @@ impl Editor {
     }
 
     /// Asks the page for a copy of its content: its document (`doc`), the Markdown typed in
-    /// the source view (`markdown`) or its prose for spelling (`blocks`).
+    /// the source view (`markdown`), or what there is of these to check for spelling
+    /// (`spelling`: the visual page's prose as `blocks`, or else the Markdown).
     fn request(&mut self, purpose: Purpose, what: &str) {
         let id = self.next_request;
         self.next_request += 1;
@@ -1311,13 +1387,16 @@ impl Editor {
                     self.set_headings(headings);
                 } else if let Some(text) = message["source"].as_str() {
                     self.set_headings(source_headings(text));
+                    if self.mode == Mode::Source {
+                        self.set_dictionary(dictionary::source_terms(text));
+                    }
                 }
-                if self.show_navigation
-                    && self.explorer_tab == ExplorerTab::Spelling
-                    && self.mode == Mode::Visual
-                {
-                    self.check_spelling();
-                }
+                self.check_spelling();
+            }
+            // The page's menu was open: "Add to dictionary" may have been chosen.
+            "respell" => {
+                self.spelling_recheck = true;
+                self.check_spelling();
             }
             "matches" => self.read_matches(&message),
             "reply" => self.reply(message, context),
@@ -1416,6 +1495,7 @@ impl Editor {
                 self.set_headings(source_headings(&markdown));
                 self.source_snapshot = Some(markdown.clone());
                 self.mode = Mode::Source;
+                self.forget_spelling();
                 self.selection = SelectionState::default();
                 self.page
                     .post(json!({ "type": "source", "markdown": markdown }));
@@ -1429,6 +1509,7 @@ impl Editor {
                     .as_deref()
                     .is_some_and(|snapshot| same_markdown(snapshot, &markdown));
                 self.mode = Mode::Visual;
+                self.forget_spelling();
                 self.source_snapshot = None;
                 if unchanged {
                     // The visual page is still as it was: show it again, cursor, undo and all.
@@ -1452,10 +1533,44 @@ impl Editor {
             Purpose::Spelling => {
                 // If another request was sent since, its reply is the one to check.
                 if id == self.last_spell_check {
-                    let blocks = std::sync::Arc::new(message["blocks"].take());
-                    self.spell_round(blocks, self.spelling_afresh, context);
+                    let blocks = match message["markdown"].as_str() {
+                        Some(markdown) => spelling::source_blocks(markdown),
+                        None => message["blocks"].take(),
+                    };
+                    let recheck = std::mem::take(&mut self.spelling_recheck);
+                    let afresh = self.spelling_afresh || recheck;
+                    self.spell_round(std::sync::Arc::new(blocks), afresh, context);
                 }
             }
+            Purpose::AddToDictionary(word) => match self.mode {
+                Mode::Source => {
+                    let markdown = message["markdown"].as_str().unwrap_or_default();
+                    // With any other word that is still on its way into the text.
+                    let words = self.ignored_words.iter().map(String::as_str);
+                    let mut words: Vec<&str> = words.filter(|known| *known != word).collect();
+                    words.sort_unstable();
+                    words.push(&word);
+                    let markdown = dictionary::add_to_source(markdown, words);
+                    self.page
+                        .post(json!({ "type": "setSource", "markdown": markdown }));
+                    self.focus_web();
+                }
+                // The visual view came back in the meantime.
+                Mode::Visual => self.ignore_word(word),
+            },
+            Purpose::EditDictionary => {
+                let markdown = message["markdown"].as_str().unwrap_or_default();
+                self.open_dictionary(&dictionary::source_terms(markdown));
+            }
+            Purpose::SetDictionary(words) => match self.mode {
+                Mode::Source => {
+                    let markdown = message["markdown"].as_str().unwrap_or_default();
+                    let markdown = dictionary::set_in_source(markdown, &words);
+                    self.page
+                        .post(json!({ "type": "setSource", "markdown": markdown }));
+                }
+                Mode::Visual => self.change_dictionary(words),
+            },
         }
     }
 
@@ -1568,13 +1683,11 @@ impl Editor {
         self.matches = Rc::default();
         self.current_match = None;
         self.words = None;
-        self.stop_spelling();
-        self.spelling_afresh = true;
-        self.spelling_all.clear();
-        self.spelling = Rc::default();
-        self.spelling_choice.clear();
+        self.forget_spelling();
         self.ignored_once.clear();
         self.dirty = false;
+        // Another document: the tag was for the one before.
+        self.hide_saved_tag();
         self.page.post(json!({
             "type": "load",
             "doc": bridge::to_pm(&document),
@@ -1612,7 +1725,11 @@ impl Editor {
             Command::Mode(mode) => self.set_mode(mode),
             Command::Theme(choice) => self.theme = choice,
             Command::SwitchBackground => self.dark_page = !self.dark_page,
-            Command::ToggleProperties => self.show_properties = !self.show_properties,
+            Command::Properties => {
+                // Another program may have changed the file.
+                self.read_file_info();
+                self.settings = Some(SettingsCategory::Properties);
+            }
             Command::Zoom(change) => {
                 // Word steps to the next multiple of 10%.
                 let percent = (self.zoom * 100.0).round();
@@ -1749,7 +1866,10 @@ impl Editor {
             DialogKind::Link => vec![String::new(), selected],
             DialogKind::PageLink => vec![selected.clone(), String::new()],
             DialogKind::Image | DialogKind::Video => vec![String::new(), String::new()],
-            DialogKind::EditMedia(_) | DialogKind::Discard(_) | DialogKind::Rename => Vec::new(),
+            DialogKind::EditMedia(_)
+            | DialogKind::Discard(_)
+            | DialogKind::Rename
+            | DialogKind::Dictionary => Vec::new(),
         };
         self.dialog = Some(Dialog { kind, fields });
     }
@@ -1771,6 +1891,12 @@ impl Editor {
                 ContentDialogResult::Secondary => self.continue_pending(pending),
                 _ => {}
             },
+            // Over Settings: the page is not there to take the focus.
+            DialogKind::Dictionary => {
+                if result == ContentDialogResult::Primary {
+                    self.change_dictionary(dictionary::typed(&field(0)));
+                }
+            }
             _ if result != ContentDialogResult::Primary => self.focus_page(),
             DialogKind::Link => {
                 if !field(0).is_empty() {
@@ -1842,6 +1968,7 @@ impl Editor {
                 recent::remove(&path);
                 self.remember_file(&target);
                 self.path = Some(target);
+                self.read_file_info();
             }
             Err(error) => self.report(format!("The file could not be renamed: {error}")),
         }
@@ -1904,6 +2031,7 @@ impl Editor {
                 self.problem = None;
                 self.remember_file(&path);
                 self.path = Some(path);
+                self.read_file_info();
             }
             Err(error) => {
                 // Moved or deleted: no use in the list. (One on a drive that is away stays.)
@@ -1915,6 +2043,11 @@ impl Editor {
                 self.report(format!("Could not open {}: {error}", path.display()));
             }
         }
+    }
+
+    /// Reads what Windows knows about the open file, for the Document Properties page.
+    fn read_file_info(&mut self) {
+        self.file_info = self.path.as_deref().and_then(file_info::FileInfo::read);
     }
 
     /// Puts a file opened or saved at the top of File › Open recent (not in `KB_SELF_TEST`).
@@ -1954,10 +2087,12 @@ impl Editor {
         match std::fs::write(path, markdown) {
             Ok(()) => {
                 self.dirty = false;
+                self.just_saved = true;
                 self.status = format!("Saved {} at {}", file_name(path), now());
                 self.problem = None;
                 self.remember_file(path);
                 self.path = Some(path.to_path_buf());
+                self.read_file_info();
                 self.page.post(json!({ "type": "saved" }));
                 if self.self_test.is_some() {
                     crate::log::log!("self-test: saved {}", path.display());
@@ -1969,6 +2104,29 @@ impl Editor {
                 self.report(format!("Could not save {}: {error}", path.display()));
                 false
             }
+        }
+    }
+
+    /// Shows the "Saved" tag for a while after a save (a new save starts the time over), and
+    /// takes it away early when the page changes again.
+    fn update_saved_tag(&mut self, context: &ComponentContext<Self>) {
+        let just_saved = std::mem::take(&mut self.just_saved);
+        if just_saved || self.dirty {
+            self.hide_saved_tag();
+        }
+        if just_saved && !self.dirty {
+            self.saved_tag = Some(context.spawn_background(|_| {
+                std::thread::sleep(SAVED_TAG_TIME);
+                Msg::HideSavedTag
+            }));
+        }
+    }
+
+    /// Takes the "Saved" tag away, if it is showing.
+    fn hide_saved_tag(&mut self) {
+        self.just_saved = false;
+        if let Some(task) = self.saved_tag.take() {
+            task.cancel();
         }
     }
 
@@ -2453,6 +2611,64 @@ impl Editor {
 }
 
 impl Editor {
+    /// Whether the Spelling pane is on screen.
+    fn spelling_shown(&self) -> bool {
+        self.show_navigation && self.explorer_tab == ExplorerTab::Spelling
+    }
+
+    /// Drops what is known about the page's spelling: it is another page now, or another view
+    /// of it.
+    fn forget_spelling(&mut self) {
+        self.stop_spelling();
+        self.spelling_afresh = true;
+        self.spelling_all.clear();
+        self.spelling = Rc::default();
+        self.spelling_choice.clear();
+    }
+
+    /// Adds a word to the document's dictionary.
+    fn ignore_word(&mut self, word: String) {
+        self.ignored_words.insert(word.clone());
+        self.filter_spelling();
+        if self.mode == Mode::Source {
+            self.request(Purpose::AddToDictionary(word), "markdown");
+        } else if dictionary::add(&mut self.properties, &word) {
+            self.dirty = true;
+        }
+    }
+
+    /// Opens the Edit Dictionary dialog.
+    fn open_dictionary(&mut self, words: &[String]) {
+        self.dialog = Some(Dialog {
+            kind: DialogKind::Dictionary,
+            // As the text box ends its lines.
+            fields: vec![words.join("\r")],
+        });
+    }
+
+    /// Makes `words` the document's dictionary, from its dialog.
+    fn change_dictionary(&mut self, words: Vec<String>) {
+        // A word taken out is checked again, also where it was ignored.
+        self.ignored_once
+            .retain(|(word, _)| !self.ignored_words.contains(word) || words.contains(word));
+        if self.mode == Mode::Source {
+            self.set_dictionary(words.clone());
+            self.request(Purpose::SetDictionary(words), "markdown");
+        } else if words != dictionary::terms(&self.properties) {
+            dictionary::set(&mut self.properties, &words);
+            self.dirty = true;
+        }
+    }
+
+    /// The words in the document's dictionary, as they are now.
+    fn set_dictionary(&mut self, words: Vec<String>) {
+        let words: HashSet<String> = words.into_iter().collect();
+        if words != self.ignored_words {
+            self.ignored_words = words;
+            self.filter_spelling();
+        }
+    }
+
     /// The Spelling tab was opened: checks the whole page, with no results until then.
     fn open_spelling(&mut self) {
         self.spelling_afresh = true;
@@ -2468,6 +2684,10 @@ impl Editor {
         }
     }
 
+    fn wants_suggestions(&self) -> bool {
+        self.spelling_shown() || self.self_test.is_some()
+    }
+
     /// Checks `blocks`, the page's prose, in the background.
     fn spell_round(
         &mut self,
@@ -2475,13 +2695,16 @@ impl Editor {
         afresh: bool,
         context: &ComponentContext<Self>,
     ) {
+        let suggest = self.wants_suggestions();
         let Some((check, task)) = &mut self.spell_check else {
             return;
         };
         let (check, speller) = (*check, self.speller.clone());
+        // Underlining needs no suggestions, which take long.
+        let round = if suggest { spelling::ROUND } else { std::time::Duration::ZERO };
         *task = Some(context.spawn_background(move |token| {
             let started = std::time::Instant::now();
-            let result = speller.check(&blocks, afresh, || token.is_cancelled());
+            let result = speller.check(&blocks, afresh, round, || token.is_cancelled());
             crate::log::log!("spelling checked in {:?}", started.elapsed());
             let result = match result {
                 Some(result) => result.map_err(|error| error.to_string()),
@@ -2505,6 +2728,7 @@ impl Editor {
             return;
         }
         self.spelling_afresh = false;
+        self.shown_spell_check = check;
         let mut more = false;
         match result {
             Ok(found) => {
@@ -2513,12 +2737,15 @@ impl Editor {
             }
             Err(error) => {
                 crate::log::log!("checking spelling failed: {error}");
-                self.report("Windows spell checking is not available.".into());
+                // Not at every pause in typing.
+                if self.spelling_shown() {
+                    self.report("Windows spell checking is not available.".into());
+                }
                 self.spelling_all.clear();
             }
         }
         self.filter_spelling();
-        if more {
+        if more && self.wants_suggestions() {
             self.spell_round(blocks, false, context);
             return;
         }
@@ -2528,23 +2755,18 @@ impl Editor {
         }
     }
 
-    /// Asks the page for its prose and lists every misspelling in it for the Spelling pane,
-    /// leaving out what the user ignored. Only the visual view is checked: Markdown syntax is
-    /// not prose.
+    /// Asks the page for its prose, to underline every misspelling in it and list them in the
+    /// Spelling pane, leaving out what the user ignored.
     fn check_spelling(&mut self) {
         self.stop_spelling();
-        if self.mode != Mode::Visual {
-            self.spelling_all.clear();
-            self.spelling = Rc::default();
-            return;
-        }
         // Numbered as the request for the page's prose is.
         self.last_spell_check = self.next_request;
         self.spell_check = Some((self.last_spell_check, None));
-        self.request(Purpose::Spelling, "blocks");
+        self.request(Purpose::Spelling, "spelling");
     }
 
-    /// The misspellings to show: all of them, less what the user ignored.
+    /// The misspellings to show: all of them, less what the user ignored. A word in the
+    /// dictionary in lower case is also known with capitals.
     fn filter_spelling(&mut self) {
         let mut seen: HashMap<String, usize> = HashMap::new();
         let ignored_once = &self.ignored_once;
@@ -2556,13 +2778,31 @@ impl Editor {
                 let count = seen.entry(issue.word.clone()).or_default();
                 let key = (issue.word.clone(), *count);
                 *count += 1;
-                !ignored_words.contains(&issue.word) && !ignored_once.contains(&key)
+                !ignored_words.contains(&issue.word)
+                    && !ignored_words.contains(&issue.word.to_lowercase())
+                    && !ignored_once.contains(&key)
             })
             .cloned()
             .collect();
         self.spelling = Rc::new(shown);
         let starts: HashSet<i32> = self.spelling.iter().map(|issue| issue.start).collect();
         self.spelling_choice.retain(|start, _| starts.contains(start));
+        self.underline_spelling();
+    }
+
+    /// Has the page underline the misspellings shown. It leaves its underlines alone if it has
+    /// changed since the check: it will be checked again.
+    fn underline_spelling(&mut self) {
+        let words: Vec<Value> = self
+            .spelling
+            .iter()
+            .map(|issue| json!([issue.start, issue.end, issue.word]))
+            .collect();
+        self.page.post(json!({
+            "type": "spelling",
+            "check": self.shown_spell_check,
+            "words": words,
+        }));
     }
 
     /// Identifies a misspelling across edits: its word, and which occurrence of that word in
@@ -2790,15 +3030,7 @@ fn literal_query(text: String) -> String {
 
 /// The word count in the status bar, such as "1,204 words".
 fn words_label(words: u64) -> String {
-    let digits = words.to_string();
-    let mut label = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            label.push(',');
-        }
-        label.push(digit);
-    }
-    label + if words == 1 { " word" } else { " words" }
+    file_info::grouped(words) + if words == 1 { " word" } else { " words" }
 }
 
 /// The zoom slider is not linear, as in Word: its middle is 100%, the left half covers

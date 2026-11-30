@@ -1,8 +1,9 @@
-//! The window layout: a Word-style ribbon, the page, the Properties pane, and the status bar.
+//! The window layout: a Word-style ribbon, the page, the Document Editor, and the status bar.
 
 use super::*;
 
 pub(super) mod icons;
+mod properties_page;
 mod ribbon;
 mod settings_page;
 
@@ -24,7 +25,6 @@ const NAVIGATION_MIN: f64 = 200.0;
 const NAVIGATION_MAX: f64 = 640.0;
 /// Room the page keeps beside a wide Document Editor.
 const PAGE_MIN_ROOM: f64 = 420.0;
-const PROPERTIES_WIDTH: f64 = 320.0;
 
 impl Editor {
     pub(super) fn render(&self, context: &mut ViewContext<Self>) -> View {
@@ -68,7 +68,7 @@ impl Editor {
                 None
             },
         );
-        // Navigation pane | page | Properties pane, as in Word.
+        // Navigation pane | page, as in Word.
         let body = Grid::new()
             .columns([
                 GridLength::Pixel(if self.show_navigation {
@@ -77,11 +77,6 @@ impl Editor {
                     0.0
                 }),
                 GridLength::STAR,
-                GridLength::Pixel(if self.show_properties {
-                    PROPERTIES_WIDTH
-                } else {
-                    0.0
-                }),
             ])
             .children((
                 if self.show_navigation {
@@ -90,11 +85,6 @@ impl Editor {
                     View::empty()
                 },
                 self.page().in_column(1),
-                if self.show_properties {
-                    self.properties_pane(context).in_column(2)
-                } else {
-                    View::empty()
-                },
             ));
 
         let (title, tabs) = self.title_band(context);
@@ -187,7 +177,7 @@ impl Editor {
                 .is_back_button_visible(self.settings.is_some())
                 .on_back_requested(context.message(Msg::CloseSettings)),
             app,
-            // The badge keeps its width; a long name is cut short beside it.
+            // The badge (or the "Saved" tag) keeps its width; a long name is cut short beside it.
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .margin(Thickness::xy(CENTERED_TITLE_MARGIN, 0.0))
@@ -208,6 +198,8 @@ impl Editor {
                         .grid_column(0),
                     if badge {
                         unsaved_badge().in_column(1)
+                    } else if self.saved_tag.is_some() {
+                        saved_tag().in_column(1)
                     } else {
                         View::empty()
                     },
@@ -217,6 +209,7 @@ impl Editor {
             ("File", Tab::File),
             ("Home", Tab::Home),
             ("Insert", Tab::Insert),
+            ("Review", Tab::Review),
             ("View", Tab::View),
             ("Help", Tab::Help),
         ]
@@ -337,96 +330,6 @@ impl Editor {
             .content(WebView2::new().element_ref(&self.web))
     }
 
-    fn properties_pane(&self, context: &mut ViewContext<Self>) -> View {
-        let source_mode = self.mode == Mode::Source;
-        let body: View = match &self.properties {
-            _ if source_mode => caption(
-                "In the Markdown source view, edit properties in the front matter between the --- lines at the top. Switch back to Visual to edit them here.",
-            ),
-            Properties::Raw(yaml) => TextBox::new()
-                .text(yaml.clone())
-                .accepts_return(true)
-                .text_wrapping(TextWrapping::Wrap)
-                .min_height(160.0)
-                .on_text_changed(context.callback(Msg::RawProperties))
-                .slot(TextBoxSlot::Header, "YAML"),
-            Properties::None => caption("This document has no properties."),
-            Properties::Entries(entries) => {
-                StackPanel::new().spacing(6.0).keyed_children(
-                    entries
-                        .iter()
-                        .enumerate()
-                        .map(|(index, entry)| {
-                            (
-                                index as u64,
-                                Grid::new()
-                                    .columns([GridLength::STAR, GridLength::STAR, GridLength::Auto])
-                                    .column_spacing(4.0)
-                                    .children((
-                                        TextBox::new()
-                                            .text(entry.key.clone())
-                                            .placeholder_text("Name")
-                                            .on_text_changed(context.callback(move |text| {
-                                                Msg::PropertyKey(index, text)
-                                            }))
-                                            .grid_column(0),
-                                        TextBox::new()
-                                            .text(entry.value.clone())
-                                            .placeholder_text("Value")
-                                            .on_text_changed(context.callback(move |text| {
-                                                Msg::PropertyValue(index, text)
-                                            }))
-                                            .grid_column(1),
-                                        Button::new()
-                                            .style(ButtonStyle::Subtle)
-                                            .on_click(context.message(Msg::RemoveProperty(index)))
-                                            .content(symbol(Symbol::Delete))
-                                            .tooltip("Remove property")
-                                            .in_column(2),
-                                    )),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            }
-        };
-        let add = if source_mode || matches!(self.properties, Properties::Raw(_)) {
-            View::empty()
-        } else {
-            Button::new()
-                .on_click(context.message(Msg::AddProperty))
-                .content("Add property")
-        };
-        Border::new()
-            .border_brush(DIVIDER)
-            .border_thickness(Thickness::new(1.0, 0.0, 0.0, 0.0))
-            .padding(Thickness::uniform(16.0))
-            .content(
-                StackPanel::new().spacing(10.0).children((
-                    // As the Document Editor's header: the title, and a close button.
-                    Grid::new()
-                        .columns([GridLength::STAR, GridLength::Auto])
-                        .children((
-                            TextBlock::new()
-                                .text("Document Properties")
-                                .font_size(18.0)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .grid_column(0),
-                            Button::new()
-                                .style(ButtonStyle::Subtle)
-                                .on_click(context.message(Msg::Command(Command::ToggleProperties)))
-                                .content(symbol(Symbol::Cancel))
-                                .tooltip("Close document properties")
-                                .in_column(1),
-                        )),
-                    caption("Saved as YAML front matter at the top of the file."),
-                    body,
-                    add,
-                )),
-            )
-    }
-
     fn dialog(&self, context: &mut ViewContext<Self>) -> View {
         let Some(dialog) = &self.dialog else {
             return View::empty();
@@ -448,6 +351,9 @@ impl Editor {
             .and_then(|path| path.parent())
             .map(|folder| folder.display().to_string())
             .unwrap_or_default();
+        if dialog.kind == DialogKind::Dictionary {
+            leave_spelling_alone(context, "dictionary-box", &self.dictionary_box);
+        }
         let (title, primary, content): (&str, &str, View) = match &dialog.kind {
             DialogKind::Rename => (
                 "Rename file",
@@ -511,6 +417,30 @@ impl Editor {
                     caption(
                         "SharePoint does not copy local files – use an address readers can open.",
                     ),
+                )),
+            ),
+            DialogKind::Dictionary => (
+                "Edit dictionary",
+                "OK",
+                StackPanel::new().spacing(12.0).width(420.0).children((
+                    TextBox::new()
+                        .element_ref(&self.dictionary_box)
+                        .text(dialog.fields.first().cloned().unwrap_or_default())
+                        .placeholder_text("No words yet")
+                        .accepts_return(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .min_height(200.0)
+                        .max_height(320.0)
+                        .on_text_changed(context.callback(|text| Msg::DialogField(0, text)))
+                        .slot(TextBoxSlot::Header, "Words to ignore, one on each line"),
+                    TextBlock::new()
+                        .text(
+                            "A word in small letters is also ignored with capitals. The \
+                             dictionary is saved with the document, in its Dictionary property.",
+                        )
+                        .foreground(MUTED)
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap),
                 )),
             ),
             DialogKind::Discard(_) => (
@@ -819,6 +749,32 @@ fn glyph(glyph: &str) -> View {
     FontIcon::new().glyph(glyph).into()
 }
 
+/// Turns off spell checking in a text box, and the correcting of what is typed that comes with
+/// it. Reactor has no property for it, so the native box is reached.
+fn leave_spelling_alone(
+    context: &mut ViewContext<Editor>,
+    key: &'static str,
+    text_box: &ElementRef<TextBox>,
+) {
+    let text_box = text_box.clone();
+    // Each time, as the box may be a new one.
+    context.use_effect(key, std::time::Instant::now(), move || {
+        _ = text_box.request_native_object(|result| {
+            let done = result
+                .map_err(|error| format!("{error:?}"))
+                .and_then(|object| {
+                    windows_core::Interface::cast::<crate::winui::ITextBox>(&object)
+                        .and_then(|text_box| text_box.SetIsSpellCheckEnabled(false))
+                        .map_err(|error| error.to_string())
+                });
+            if let Err(error) = done {
+                crate::log::log!("could not turn off spell checking: {error}");
+            }
+        });
+        None
+    });
+}
+
 fn caption(text: &str) -> View {
     TextBlock::new()
         .text(text)
@@ -1089,13 +1045,6 @@ impl Editor {
     /// The Spelling tool: every misspelling in the page, each with its suggestions and what to
     /// do about it, like the spelling part of Word's Editor pane.
     fn spelling_tab(&self, context: &mut ViewContext<Self>) -> View {
-        if self.mode == Mode::Source {
-            return notice(
-                context,
-                "Switch to the Visual view to check spelling.",
-                None,
-            );
-        }
         let count = self.spelling.len();
         let checking = self.spell_check.is_some();
         if checking && self.spelling_afresh {
@@ -1620,16 +1569,34 @@ fn result_row(
 /// pill, with round ends (here 18 pixels high, to suit the title bar), dark gold on pale gold (its GoldFont and BgGold), in
 /// light and dark themes alike.
 fn unsaved_badge() -> View {
+    title_pill(
+        "Unsaved",
+        Color::rgb(0x8F, 0x62, 0x00),
+        Color::rgb(0xFF, 0xEB, 0xC0),
+    )
+}
+
+/// The title bar's tag just after a save: the unsaved badge's pill, dark green on pale green.
+fn saved_tag() -> View {
+    title_pill(
+        "Saved",
+        Color::rgb(0x0B, 0x6A, 0x0B),
+        Color::rgb(0xCA, 0xF0, 0xCC),
+    )
+}
+
+/// A pill after the document's name in the title bar.
+fn title_pill(text: &'static str, color: Color, fill: Color) -> View {
     Border::new()
         .height(18.0)
         .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
         .padding(Thickness::xy(8.0, 0.0))
         .corner_radius(CornerRadius::uniform(9.0))
-        .background(Color::rgb(0xFF, 0xEB, 0xC0))
+        .background(fill)
         .content(
             TextBlock::new()
-                .text("Unsaved")
-                .foreground(Color::rgb(0x8F, 0x62, 0x00))
+                .text(text)
+                .foreground(color)
                 .font_size(12.0)
                 .vertical_alignment(VerticalAlignment::Center),
         )
