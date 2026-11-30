@@ -15,6 +15,46 @@ pub struct Placement {
     pub maximized: bool,
 }
 
+impl Placement {
+    /// Left, top, right, bottom, and 1 when maximized, separated by commas.
+    pub fn parse(text: &str) -> Option<Self> {
+        let numbers: Vec<i32> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        match numbers[..] {
+            [left, top, right, bottom, maximized] if right > left && bottom > top => Some(Self {
+                left,
+                top,
+                right,
+                bottom,
+                maximized: maximized != 0,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn to_text(self) -> String {
+        format!(
+            "{},{},{},{},{}",
+            self.left,
+            self.top,
+            self.right,
+            self.bottom,
+            u8::from(self.maximized)
+        )
+    }
+
+    /// A little down and right, for a new window that leaves this one in sight.
+    pub fn cascaded(self) -> Self {
+        const STEP: i32 = 40;
+        Self {
+            left: self.left + STEP,
+            top: self.top + STEP,
+            right: self.right + STEP,
+            bottom: self.bottom + STEP,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub placement: Option<Placement>,
@@ -26,6 +66,8 @@ pub struct Settings {
     pub heading_styles: bool,
     /// Settings › Options: open the Document Editor pane at every start.
     pub document_editor: bool,
+    /// Settings › Options: show unsaved changes as a badge in the title bar.
+    pub unsaved_badge: bool,
     /// Settings › Options: blank room kept below the caret, in percent of the window.
     pub cursor_space: Option<u8>,
     /// Settings › Options: Normal text's size in the visual editor, in points.
@@ -43,7 +85,37 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    pub fn save(&self) {
+    /// Saves what differs from `previous`. Every window has its own copy of the settings, so the
+    /// rest is left as another window may have saved it since.
+    pub fn save_changes(&self, previous: &Self) {
+        self.onto(previous, Self::load()).save();
+    }
+
+    /// `current` with what differs between `previous` and this.
+    fn onto(&self, previous: &Self, mut current: Self) -> Self {
+        macro_rules! take {
+            ($($field:ident),*) => {
+                $(if self.$field != previous.$field {
+                    current.$field = self.$field.clone();
+                })*
+            };
+        }
+        take!(
+            placement,
+            theme,
+            ribbon,
+            dark_page,
+            explorer_width,
+            heading_styles,
+            document_editor,
+            unsaved_badge,
+            cursor_space,
+            paragraph_size
+        );
+        current
+    }
+
+    fn save(&self) {
         let Some(path) = path() else { return };
         if let Some(folder) = path.parent() {
             _ = std::fs::create_dir_all(folder);
@@ -61,28 +133,14 @@ impl Settings {
             };
             let value = value.trim();
             match key.trim() {
-                "window" => {
-                    let numbers: Vec<i32> =
-                        value.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-                    if let [left, top, right, bottom, maximized] = numbers[..]
-                        && right > left
-                        && bottom > top
-                    {
-                        settings.placement = Some(Placement {
-                            left,
-                            top,
-                            right,
-                            bottom,
-                            maximized: maximized != 0,
-                        });
-                    }
-                }
+                "window" => settings.placement = Placement::parse(value),
                 "theme" => settings.theme = Some(value.to_string()),
                 "ribbon" => settings.ribbon = Some(value.to_string()),
                 "dark_page" => settings.dark_page = value == "1",
                 "explorer_width" => settings.explorer_width = value.parse().ok(),
                 "heading_styles" => settings.heading_styles = value == "1",
                 "document_editor" => settings.document_editor = value == "1",
+                "unsaved_badge" => settings.unsaved_badge = value == "1",
                 "cursor_space" => settings.cursor_space = value.parse().ok(),
                 "paragraph_size" => settings.paragraph_size = value.parse().ok(),
                 _ => {}
@@ -94,14 +152,7 @@ impl Settings {
     fn to_text(&self) -> String {
         let mut text = String::new();
         if let Some(p) = self.placement {
-            text += &format!(
-                "window={},{},{},{},{}\n",
-                p.left,
-                p.top,
-                p.right,
-                p.bottom,
-                u8::from(p.maximized)
-            );
+            text += &format!("window={}\n", p.to_text());
         }
         if let Some(theme) = &self.theme {
             text += &format!("theme={theme}\n");
@@ -115,6 +166,7 @@ impl Settings {
         }
         text += &format!("heading_styles={}\n", u8::from(self.heading_styles));
         text += &format!("document_editor={}\n", u8::from(self.document_editor));
+        text += &format!("unsaved_badge={}\n", u8::from(self.unsaved_badge));
         if let Some(space) = self.cursor_space {
             text += &format!("cursor_space={space}\n");
         }
@@ -217,10 +269,33 @@ mod tests {
             explorer_width: Some(360.0),
             heading_styles: true,
             document_editor: true,
+            unsaved_badge: true,
             cursor_space: Some(25),
             paragraph_size: Some(11.25),
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn a_window_saves_only_what_it_changed() {
+        let opened = Settings::default();
+        let here = Settings {
+            unsaved_badge: true,
+            ..opened.clone()
+        };
+        // Another window has chosen a theme since this one opened.
+        let saved = Settings {
+            theme: Some("Dark".into()),
+            ..opened.clone()
+        };
+        assert_eq!(
+            here.onto(&opened, saved),
+            Settings {
+                theme: Some("Dark".into()),
+                unsaved_badge: true,
+                ..opened
+            }
+        );
     }
 
     #[test]

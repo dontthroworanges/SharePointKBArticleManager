@@ -208,7 +208,6 @@ pub enum DialogKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Pending {
-    New,
     Open,
     /// Open this file (File › Open recent).
     OpenFile(PathBuf),
@@ -310,6 +309,8 @@ pub enum Msg {
     HeadingStyles(bool),
     /// Settings › Options › Always show the Document Editor.
     DocumentEditor(bool),
+    /// Settings › Options › Unsaved badge.
+    UnsavedBadge(bool),
     /// Settings › Options › Space below the cursor, by index in `CURSOR_SPACES`.
     CursorSpace(Option<usize>),
     /// Settings › Options › Paragraph font size, by index in `PARAGRAPH_SIZES`.
@@ -399,6 +400,8 @@ pub struct Options {
     pub heading_styles: bool,
     /// Open the Document Editor pane at every start.
     pub document_editor: bool,
+    /// Show unsaved changes as a badge in the title bar, rather than "(Unsaved)".
+    pub unsaved_badge: bool,
     /// Blank page kept below the caret while typing, in percent of the window's height.
     pub cursor_space: u8,
     /// Normal text's size in the visual editor, in points.
@@ -487,6 +490,8 @@ pub struct Editor {
     pub(super) splitter: ElementRef<Grid>,
     /// The page's headings, for the Navigation pane.
     headings: Vec<HeadingInfo>,
+    /// The words on the page, once it has counted them.
+    words: Option<u64>,
     /// Headings collapsed in the Navigation pane.
     collapsed: HashSet<OutlineKey>,
     /// Headings selected in the Navigation pane, to change their style.
@@ -504,7 +509,7 @@ pub struct Editor {
     replacement: String,
     match_case: bool,
     whole_words: bool,
-    matches: Vec<SearchMatch>,
+    matches: Rc<Vec<SearchMatch>>,
     current_match: Option<usize>,
     /// A result was replaced: go to the next one when the new results come.
     advance_after_replace: bool,
@@ -562,6 +567,9 @@ pub struct Editor {
     /// `KB_SELF_TEST`: open, round-trip through the Markdown view, save, and quit.
     self_test: Option<SelfTest>,
 }
+
+/// The environment variable that tells a window opened by New Document where to go.
+const NEW_WINDOW: &str = "KB_NEW_WINDOW";
 
 /// Identifies a heading in the Navigation pane across edits: its level, text, and which
 /// occurrence of that heading it is.
@@ -641,8 +649,12 @@ impl CloseGuard {
         }
         if let Some(placement) = settings::placement(window) {
             let mut settings = self.settings.borrow_mut();
-            settings.placement = Some(placement);
-            settings.save();
+            let next = settings::Settings {
+                placement: Some(placement),
+                ..settings.clone()
+            };
+            next.save_changes(&settings);
+            *settings = next;
         }
     }
 }
@@ -712,6 +724,7 @@ impl Component for Editor {
             options: Options {
                 heading_styles: saved.heading_styles,
                 document_editor: saved.document_editor,
+                unsaved_badge: saved.unsaved_badge,
                 cursor_space: saved
                     .cursor_space
                     .filter(|space| CURSOR_SPACES.iter().any(|&(_, s)| s == *space))
@@ -725,6 +738,7 @@ impl Component for Editor {
             resizing: None,
             splitter: ElementRef::new(),
             headings: Vec::new(),
+            words: None,
             collapsed: HashSet::new(),
             selected_headings: Default::default(),
             headings_list: ElementRef::new(),
@@ -737,7 +751,7 @@ impl Component for Editor {
             replacement: String::new(),
             match_case: false,
             whole_words: false,
-            matches: Vec::new(),
+            matches: Rc::default(),
             current_match: None,
             advance_after_replace: false,
             speller: Default::default(),
@@ -957,6 +971,7 @@ impl Editor {
                     self.run(Command::ToggleNavigation);
                 }
             }
+            Msg::UnsavedBadge(on) => self.options.unsaved_badge = on,
             Msg::CursorSpace(index) => {
                 if let Some(&(_, space)) = index.and_then(|index| CURSOR_SPACES.get(index)) {
                     self.options.cursor_space = space;
@@ -1280,6 +1295,7 @@ impl Editor {
             "used" => self.selected_headings.clear(),
             "state" => self.read_state(&message),
             "idle" => {
+                self.words = message["words"].as_u64();
                 if let Some(outline) = message["outline"].as_array() {
                     let headings = outline
                         .iter()
@@ -1479,12 +1495,13 @@ impl Editor {
             explorer_width: Some(self.navigation_width),
             heading_styles: self.options.heading_styles,
             document_editor: self.options.document_editor,
+            unsaved_badge: self.options.unsaved_badge,
             cursor_space: Some(self.options.cursor_space),
             paragraph_size: Some(self.options.paragraph_size),
         };
         if *settings != next {
+            next.save_changes(&settings);
             *settings = next;
-            settings.save();
         }
     }
 
@@ -1508,8 +1525,12 @@ impl Editor {
                 && window != 0
             {
                 guard.window.set(window);
-                let saved = guard.settings.borrow().placement;
-                if let Some(placement) = saved {
+                // Opened by New Document in another window: beside that one.
+                let place = std::env::var(NEW_WINDOW)
+                    .ok()
+                    .and_then(|text| settings::Placement::parse(&text))
+                    .or(guard.settings.borrow().placement);
+                if let Some(placement) = place {
                     settings::restore(window, placement);
                 }
             }
@@ -1544,8 +1565,9 @@ impl Editor {
         self.caret = None;
         self.headings.clear();
         self.selected_headings.clear();
-        self.matches.clear();
+        self.matches = Rc::default();
         self.current_match = None;
+        self.words = None;
         self.stop_spelling();
         self.spelling_afresh = true;
         self.spelling_all.clear();
@@ -1562,7 +1584,7 @@ impl Editor {
 
     fn run(&mut self, command: Command) {
         match command {
-            Command::New => self.confirm_discard(Pending::New),
+            Command::New => self.new_window(),
             Command::Open => self.confirm_discard(Pending::Open),
             Command::OpenRecent(index) => {
                 if let Some(path) = self.recent.get(index).cloned() {
@@ -1612,7 +1634,7 @@ impl Editor {
                 // Like Word, search for the selected text.
                 let selected = self.selected_text.clone();
                 if !selected.is_empty() && !selected.contains(['\r', '\n']) {
-                    self.query = selected;
+                    self.query = literal_query(selected);
                     self.current_match = None;
                 }
                 self.run_search();
@@ -1825,6 +1847,23 @@ impl Editor {
         }
     }
 
+    /// Opens a new document in a window of its own, a little down and right of this one, which
+    /// stays as it is.
+    fn new_window(&mut self) {
+        let started = std::env::current_exe().and_then(|exe| {
+            let mut command = std::process::Command::new(exe);
+            command.env_remove("KB_SELF_TEST");
+            match settings::placement(self.close_guard.window.get()) {
+                Some(place) => command.env(NEW_WINDOW, place.cascaded().to_text()),
+                None => command.env_remove(NEW_WINDOW),
+            };
+            command.spawn()
+        });
+        if let Err(error) = started {
+            self.report(format!("A new window could not be opened: {error}"));
+        }
+    }
+
     fn confirm_discard(&mut self, pending: Pending) {
         if self.dirty {
             self.dialog = Some(Dialog {
@@ -1841,11 +1880,6 @@ impl Editor {
             Pending::Close => {
                 self.close_guard.allow.set(true);
                 _ = self.window.request_close();
-            }
-            Pending::New => {
-                self.path = None;
-                self.load(Document::default());
-                self.status = "New document".into();
             }
             Pending::Open => {
                 let picked = file_dialog()
@@ -1993,6 +2027,11 @@ impl Editor {
                     let all = Rc::clone(&self.spelling);
                     self.correct(&all);
                 }
+                // KB_SELF_TEST_REPLACE: replace every result of the search with this.
+                if let Ok(replacement) = std::env::var("KB_SELF_TEST_REPLACE") {
+                    self.replacement = replacement;
+                    self.replace_all();
+                }
                 // KB_SELF_TEST_LEVEL: give every heading this level (0: make it a paragraph), as
                 // the Navigation pane's menu does.
                 if let Some(level) = std::env::var("KB_SELF_TEST_LEVEL")
@@ -2021,12 +2060,16 @@ impl Editor {
         format!("{} - {APP_NAME}", self.document_title())
     }
 
+    /// The open document's name.
+    pub fn document_name(&self) -> String {
+        self.path
+            .as_deref()
+            .map_or_else(|| "Untitled".to_string(), file_name)
+    }
+
     /// The open document's name, marked when it has unsaved changes.
     pub fn document_title(&self) -> String {
-        let name = self.path.as_ref().and_then(|p| p.file_name()).map_or_else(
-            || "Untitled".to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let name = self.document_name();
         format!("{name}{}", if self.dirty { " (Unsaved)" } else { "" })
     }
 
@@ -2587,7 +2630,7 @@ impl Editor {
     /// Searches the page for the query; the results come back as a `matches` message.
     fn run_search(&mut self) {
         if self.query.is_empty() {
-            self.matches.clear();
+            self.matches = Rc::default();
             self.current_match = None;
         }
         self.page.post(json!({
@@ -2608,7 +2651,7 @@ impl Editor {
             .current_match
             .and_then(|index| self.matches.get(index))
             .map(|found| found.start);
-        self.matches = message["matches"]
+        let matches = message["matches"]
             .as_array()
             .into_iter()
             .flatten()
@@ -2622,6 +2665,7 @@ impl Editor {
                 })
             })
             .collect();
+        self.matches = Rc::new(matches);
         self.current_match =
             previous.and_then(|start| self.matches.iter().position(|found| found.start >= start));
         if std::mem::take(&mut self.advance_after_replace) && !self.matches.is_empty() {
@@ -2670,21 +2714,18 @@ impl Editor {
         };
         self.page.post(json!({
             "type": "replace",
-            "changes": [[found.start, found.end, self.replacement]],
+            // Left alone if the page has changed since it was searched.
+            "changes": [[found.start, found.end, self.replacement, found.text]],
         }));
         self.advance_after_replace = true;
     }
 
     fn replace_all(&mut self) {
-        let changes: Vec<Value> = self
-            .matches
-            .iter()
-            .map(|found| json!([found.start, found.end, self.replacement]))
-            .collect();
-        let replaced = changes.len();
+        // The page has the results: it replaces what it finds now.
+        let replaced = self.matches.len();
         if replaced > 0 {
             self.page
-                .post(json!({ "type": "replace", "changes": changes }));
+                .post(json!({ "type": "replaceAll", "text": self.replacement }));
         }
         self.current_match = None;
         self.status = match replaced {
@@ -2734,6 +2775,30 @@ impl raw_window_handle::HasDisplayHandle for Owner {
     ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
         Ok(raw_window_handle::DisplayHandle::windows())
     }
+}
+
+/// A search for `text` as it is: in quotes when it would read as a search for something else (see
+/// `searchPattern` in `web/editor.js`).
+fn literal_query(text: String) -> String {
+    let quoted = text.len() > 2 && text.starts_with('"') && text.ends_with('"');
+    if quoted || text.ends_with('*') {
+        format!("\"{text}\"")
+    } else {
+        text
+    }
+}
+
+/// The word count in the status bar, such as "1,204 words".
+fn words_label(words: u64) -> String {
+    let digits = words.to_string();
+    let mut label = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            label.push(',');
+        }
+        label.push(digit);
+    }
+    label + if words == 1 { " word" } else { " words" }
 }
 
 /// The zoom slider is not linear, as in Word: its middle is 100%, the left half covers
@@ -2820,6 +2885,24 @@ mod tests {
         assert_eq!(headings.len(), 2);
         assert_eq!((headings[0].level, headings[0].position), (1, 0));
         assert_eq!((headings[1].level, headings[1].position), (2, 13));
+    }
+
+    #[test]
+    fn selected_text_is_searched_for_as_it_is() {
+        let query = |text: &str| literal_query(text.into());
+        assert_eq!(query("reset"), "reset");
+        assert_eq!(query("reset*"), "\"reset*\"");
+        assert_eq!(query("\"reset\""), "\"\"reset\"\"");
+        assert_eq!(query("\""), "\"");
+    }
+
+    #[test]
+    fn word_counts_have_thousands_separators() {
+        assert_eq!(words_label(0), "0 words");
+        assert_eq!(words_label(1), "1 word");
+        assert_eq!(words_label(999), "999 words");
+        assert_eq!(words_label(1204), "1,204 words");
+        assert_eq!(words_label(1234567), "1,234,567 words");
     }
 
     #[test]

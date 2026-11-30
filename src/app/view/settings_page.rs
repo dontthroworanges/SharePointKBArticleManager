@@ -83,6 +83,12 @@ impl Editor {
                             "Set as default…"
                         })),
                 ),
+                card(
+                    "Unsaved badge",
+                    "Shows a yellow badge after the file name while there are changes to save, \
+                     in place of \"(Unsaved)\".",
+                    toggle(self.options.unsaved_badge, context.callback(Msg::UnsavedBadge)),
+                ),
                 section("Document Editor"),
                 card(
                     "Always show the Document Editor",

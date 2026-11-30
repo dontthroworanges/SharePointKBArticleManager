@@ -14,7 +14,9 @@ The point of this application is to offer a simple, desktop based, Word-Like exp
 - Visual and Markdown editors that follow the current published [SharePoint Markdown Syntax](https://support.microsoft.com/en-us/sharepoint/knowledge-base/create-edit-knowledge-base-manually)
 - Document Navigation based on Heading tags
 - Change the style of one or more headings from the Navigation pane
-- Find and Replace (One, All, Ignore One, Ignore All)
+- Find and Replace (One, All, Ignore One, Ignore All), with exact ("term") and wildcard (term*) searches
+- Word count
+- Optional SharePoint-style "Unsaved" badge (Settings)
 - Windows native spell check
 - Open recent files from the File tab
 - Can be set as the default app for Markdown files (Settings)
@@ -31,8 +33,8 @@ These planned features have yet to be explorered so they may not be feasible to 
 - Mermaid diagrams and equations are edited as source text. There is no rendered preview yet.
 - The right-click menu is the page's own: it has the spelling suggestions, but not the paragraph styles the RichEdit version added to it.
 - Table column alignment (`:---:`) is kept but not shown, and a column added on the page has none.
-- Undo in the Markdown view covers typing only; a replacement made from the Replace tab there can't be undone.
-- The status bar has no messages; problems (a file that could not be saved, for example) show in a bar above the page until closed.
+- In the Markdown view, a replacement across more than 200 lines can't be undone.
+- The status bar has no messages besides the word count; problems (a file that could not be saved, for example) show in a bar above the page until closed.
 - Pasting keeps only formatting Markdown supports; anything else is dropped as it is pasted.
 - Dialogs follow the Windows theme, so they're dark in dark mode while the page stays light (unless View › Switch Background is on).
 - Space before and after paragraphs can't be set: Markdown has no way to store it, and SharePoint applies its own spacing when it shows the page.

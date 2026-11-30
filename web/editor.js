@@ -11,14 +11,15 @@
 //   settings {zoom, fit, darkPage, bodyPx, cursorSpace, windowDark, accent}
 //   command {name, ...}           an editing command (see `commands`)
 //   get {id, what}                reply {id, doc | markdown | blocks}
-//   find {query, matchCase, wholeWords}
+//   find {query, matchCase, wholeWords}   ("exact" and prefix* searches: `searchPattern`)
 //   select {from, to, ratio}      select a range and scroll it `ratio` down the window
 //   replace {changes: [[from, to, text, expected?]]}  (left alone unless `expected` is there)
+//   replaceAll {text}             replace every match of the last `find`
 //   setSource {markdown}          change the Markdown view's text, as one edit to undo
 //   saved · focus
 //   watchUse {on}                 send `used` at the next click or key in the page
 // To the app
-//   ready · changed · used · idle {outline | source} · state {...} · reply {...} · matches {...}
+//   ready · changed · used · idle {outline | source, words} · state {...} · reply {...} · matches {...}
 //   shortcut {name} · wheel {delta} · openUrl {href} · editMedia {pos, attributes} · log {text}
 
 import {
@@ -374,6 +375,8 @@ const WordKeys = Extension.create({
 // ---------------------------------------------------------------- search results
 
 const findKey = new PluginKey('find');
+const highlight = ({ from, to }, current) =>
+  Decoration.inline(from, to, { class: current ? 'find-current' : 'find-match' });
 const FindHighlights = Extension.create({
   name: 'findHighlights',
   addProseMirrorPlugins() {
@@ -383,11 +386,16 @@ const FindHighlights = Extension.create({
         init: () => DecorationSet.empty,
         apply(tr, set) {
           const meta = tr.getMeta(findKey);
-          if (meta) {
-            return DecorationSet.create(tr.doc, meta.map(({ from, to, current }) =>
-              Decoration.inline(from, to, { class: current ? 'find-current' : 'find-match' })));
+          if (!meta) return tr.docChanged ? set.map(tr.mapping, tr.doc) : set;
+          if (meta.all) {
+            return DecorationSet.create(tr.doc, meta.all.map((match) =>
+              highlight(match, match.from === meta.current?.from && match.to === meta.current?.to)));
           }
-          return set.map(tr.mapping, tr.doc);
+          // The current match moved from one to another.
+          const changed = [[meta.from, false], [meta.to, true]].filter(([match]) => match);
+          const old = changed.flatMap(([{ from, to }]) =>
+            set.find(from, to).filter((shown) => shown.from === from && shown.to === to));
+          return set.remove(old).add(tr.doc, changed.map(([match, current]) => highlight(match, current)));
         },
       },
       props: { decorations: (state) => findKey.getState(state) },
@@ -422,7 +430,7 @@ const extensions = [
   Media,
   WordKeys,
   FindHighlights,
-  Placeholder.configure({ placeholder: 'Start writing your page…' }),
+  Placeholder.configure({ placeholder: 'Start writing your document...' }),
 ];
 
 let editor = null;
@@ -602,9 +610,43 @@ function scheduleIdle() {
 }
 function sendIdle() {
   clearTimeout(idleTimer);
-  if (mode === 'source') post({ type: 'idle', source: source.value });
-  else if (editor) post({ type: 'idle', outline: outline() });
-  findMatches();
+  if (mode === 'source') post({ type: 'idle', source: source.value, words: sourceWords(source.value) });
+  else if (editor) post({ type: 'idle', outline: outline(), words: visualWords() });
+  refreshMatches();
+}
+
+/** The words in `text`: runs of characters between spaces, with a letter or digit in them. */
+const countWords = (text) => text.match(/[\p{L}\p{N}]\S*/gu)?.length ?? 0;
+
+/** The words in each block (which an edit replaces rather than changes). */
+const blockWords = new WeakMap();
+
+function visualWords() {
+  let words = 0;
+  editor.state.doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    let count = blockWords.get(node);
+    if (count === undefined) {
+      count = countWords(node.textBetween(0, node.content.size, undefined, ' '));
+      blockWords.set(node, count);
+    }
+    words += count;
+    return false;
+  });
+  return words;
+}
+
+/** The words in Markdown, leaving out what is not text on the page: properties, pictures, the
+ * addresses of links, code block fences, list numbers and check boxes. */
+function sourceWords(markdown) {
+  return countWords(markdown
+    .replace(/^---\n[\s\S]*?\n---[ \t]*(?:\n|$)/, '')
+    .replace(/^:::.*$/gm, ' ')
+    .replace(/^[ \t]*(?:```|~~~).*$/gm, ' ')
+    .replace(/^[ \t>]*\d+[.)][ \t]/gm, ' ')
+    .replace(/^[ \t>]*[-*+][ \t]+\[[ xX]\]/gm, ' ')
+    .replace(/\]\([^)\n]*\)/g, ']')
+    .replace(/\|/g, ' '));
 }
 
 // ---------------------------------------------------------------- commands
@@ -881,80 +923,260 @@ let currentMatch = null;
 const WORD = /[\p{L}\p{N}_]/u;
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** What to look for, from what was typed in the search box. Plain text is found anywhere;
+ * "text" in quotes as typed, in the same case and not inside a longer word; and text* is found
+ * at the start of words, and takes in the rest of the word. A * anywhere else is only a *. */
+function searchPattern({ query, matchCase, wholeWords }) {
+  if (!query) return null;
+  const flags = matchCase ? 'gu' : 'giu';
+  const exact = /^"(.+)"$/s.exec(query);
+  if (exact) return { regex: new RegExp(escape(exact[1]), 'gu'), start: true, end: true };
+  const prefix = /^([^*]*[\p{L}\p{N}_])\*$/su.exec(query);
+  if (prefix) {
+    // The rest of the word: letters and digits, and apostrophes between them.
+    return { regex: new RegExp(`${escape(prefix[1])}(?:['’]?[\\p{L}\\p{M}\\p{N}_])*`, flags), start: true };
+  }
+  return { regex: new RegExp(escape(query), flags), whole: wholeWords };
+}
+
+let pattern = null;
+/** The matches in each block's text. Blocks do not change (an edit makes new ones), so only
+ * those edited since are searched again. */
+let blockMatches = new WeakMap();
+
+function setSearch(message) {
+  search = { query: message.query || '', matchCase: !!message.matchCase, wholeWords: !!message.wholeWords };
+  pattern = searchPattern(search);
+  blockMatches = new WeakMap();
+}
+
 /** Every match in `text`, as [start, end] offsets. */
 function findIn(text) {
   const found = [];
-  if (!search.query) return found;
-  const pattern = new RegExp(escape(search.query), search.matchCase ? 'gu' : 'giu');
-  for (const match of text.matchAll(pattern)) {
+  const word = (at) => WORD.test(text[at] || '');
+  for (const match of text.matchAll(pattern.regex)) {
     const start = match.index;
     const end = start + match[0].length;
     if (end === start) continue;
-    if (search.wholeWords && (WORD.test(text[start - 1] || '') || WORD.test(text[end] || ''))) continue;
+    if (pattern.whole && (word(start - 1) || word(end))) continue;
+    if (pattern.start && word(start - 1) && word(start)) continue;
+    if (pattern.end && word(end - 1) && word(end)) continue;
     found.push([start, end]);
   }
   return found;
 }
 
-const snippet = (text, start, end) => ({
+/** Every match in `text`, with the text around it for the pane. */
+const matchesIn = (text) => findIn(text).map(([start, end]) => ({
+  start,
+  end,
   before: text.slice(Math.max(0, start - 30), start).replace(/￼/g, ' ').trimStart(),
   text: text.slice(start, end),
   after: text.slice(end, end + 40).replace(/￼/g, ' ').trimEnd(),
-});
+}));
+
+/** Every match in the page as it is now. */
+function collectMatches() {
+  const all = [];
+  if (!pattern) return all;
+  const add = (pos, found) => {
+    for (const { start, end, before, text, after } of found) {
+      all.push({ from: pos + start, to: pos + end, before, text, after });
+    }
+  };
+  if (mode === 'source') {
+    add(0, matchesIn(source.value));
+  } else if (editor) {
+    // Within a textblock, each character and each inline node is one position, so the
+    // text with a placeholder for inline nodes lines up with the document.
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isTextblock) return true;
+      let found = blockMatches.get(node);
+      if (!found) {
+        found = matchesIn(node.textBetween(0, node.content.size, undefined, '￼'));
+        blockMatches.set(node, found);
+      }
+      add(pos + 1, found);
+      return false;
+    });
+  }
+  return all;
+}
+
+/** What was last searched, and for what. */
+let searched = { content: null, search: null };
+const searchable = () => (mode === 'source' ? source.value : editor?.state.doc);
+
+let findTimer = 0;
+/** Searches once typing in the search box pauses: each letter typed would otherwise search
+ * for, and highlight, what is about to change. */
+function scheduleFind() {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(findMatches, 120);
+}
 
 function findMatches() {
-  matches = [];
-  if (search.query) {
-    if (mode === 'source') {
-      for (const [start, end] of findIn(source.value)) {
-        matches.push({ from: start, to: end, ...snippet(source.value, start, end) });
-      }
-    } else if (editor) {
-      // Within a textblock, each character and each inline node is one position, so the
-      // text with a placeholder for inline nodes lines up with the document.
-      editor.state.doc.descendants((node, pos) => {
-        if (!node.isTextblock) return true;
-        const text = node.textBetween(0, node.content.size, undefined, '￼');
-        for (const [start, end] of findIn(text)) {
-          matches.push({ from: pos + 1 + start, to: pos + 1 + end, ...snippet(text, start, end) });
-        }
-        return false;
-      });
-    }
+  clearTimeout(findTimer);
+  const had = matches.length > 0;
+  matches = collectMatches();
+  searched = { content: searchable(), search };
+  if (currentMatch) {
+    const { from, to } = currentMatch;
+    currentMatch = matches.find((m) => m.from === from && m.to === to) || null;
   }
-  if (currentMatch && !matches.some((m) => m.from === currentMatch.from && m.to === currentMatch.to)) currentMatch = null;
-  highlightMatches();
+  if (had || matches.length) highlightMatches();
   post({ type: 'matches', query: search.query, matches });
+}
+
+/** Searches again if the page has changed since it was last searched. */
+function refreshMatches() {
+  if (searched.search !== search || (search.query && searched.content !== searchable())) findMatches();
 }
 
 function highlightMatches() {
   if (!editor || mode !== 'visual') return;
-  const meta = matches.map(({ from, to }) => ({
-    from, to, current: currentMatch && currentMatch.from === from && currentMatch.to === to,
-  }));
+  const meta = { all: matches, current: currentMatch };
   editor.view.dispatch(editor.state.tr.setMeta(findKey, meta).setMeta('addToHistory', false));
 }
 
-function replaceRanges(changes) {
-  const sorted = [...changes].sort((a, b) => b[0] - a[0]);
-  if (mode === 'source') {
-    for (const [from, to, text] of sorted) source.setRangeText(text, from, to, 'end');
-    fit(source);
-    markDirty();
-    sendIdle();
-    return;
-  }
-  if (!editor || !sorted.length) return;
-  editor.chain().command(({ tr }) => {
-    for (const [from, to, text, expected] of sorted) {
-      if (expected !== undefined
-        && (to > tr.doc.content.size || tr.doc.textBetween(from, to, '\n', '\ufffc') !== expected)) continue;
-      if (text) tr.insertText(text, from, to);
-      else tr.delete(from, to);
+/** Makes `match` the current one: only it and the one before it are drawn again. */
+function setCurrentMatch(match) {
+  if (match === currentMatch) return;
+  const meta = { from: currentMatch, to: match };
+  currentMatch = match;
+  editor.view.dispatch(editor.state.tr.setMeta(findKey, meta).setMeta('addToHistory', false));
+}
+
+/** `node` (whose content starts at `base`) with the changes that fall in it made, taking them
+ * off `changes`, which is in order with the first one last. A node without any is returned as
+ * it is, so the view leaves it alone. */
+function changedNode(node, base, changes) {
+  const end = base + node.content.size;
+  const next = () => {
+    const change = changes[changes.length - 1];
+    return change && change.from < end ? change : null;
+  };
+  if (!next()) return node;
+  const content = [];
+  if (node.isTextblock) {
+    let at = 0;
+    let changed = false;
+    for (let change = next(); change; change = next()) {
+      changes.pop();
+      const start = change.from - base;
+      const stop = change.to - base;
+      if (start < at || stop > node.content.size) continue;
+      if (change.expected !== undefined
+        && node.textBetween(start, stop, '\n', '￼') !== change.expected) continue;
+      node.content.cut(at, start).forEach((child) => content.push(child));
+      if (change.text) {
+        // As typing over it would: in the formatting of what it replaces.
+        const marks = node.resolve(start).marksAcross(node.resolve(stop)) || [];
+        content.push(node.type.schema.text(change.text, marks));
+      }
+      at = stop;
+      changed = true;
     }
-    return true;
-  }).run();
-  sendIdle();
+    if (!changed) return node;
+    node.content.cut(at).forEach((child) => content.push(child));
+  } else {
+    let same = true;
+    node.forEach((child, offset) => {
+      const made = child.isLeaf ? child : changedNode(child, base + offset + 1, changes);
+      if (made !== child) same = false;
+      content.push(made);
+    });
+    if (same) return node;
+  }
+  return node.type.create(node.attrs, content, node.marks);
+}
+
+/** Makes every change (in order, each within a textblock) in one step. With a step for each,
+ * thousands of changes took seconds, and as long again to undo. */
+function replaceTogether(tr, changes) {
+  const before = tr.doc;
+  const after = changedNode(before, 0, [...changes].reverse());
+  if (after === before) return;
+  let first = 0;
+  let start = 0;
+  while (before.child(first) === after.child(first)) start += before.child(first++).nodeSize;
+  let last = before.childCount;
+  let end = before.content.size;
+  while (before.child(last - 1) === after.child(last - 1)) end -= before.child(--last).nodeSize;
+  const { selection } = tr;
+  const nodes = [];
+  for (let index = first; index < last; index++) nodes.push(after.child(index));
+  tr.replaceWith(start, end, nodes);
+  // The cursor stays in its text, though all the text around it was replaced.
+  const moved = (pos) => {
+    let by = 0;
+    for (const { from, to, text } of changes) {
+      if (from >= pos) break;
+      by += text.length - (Math.min(to, pos) - from);
+    }
+    return Math.max(0, Math.min(pos + by, tr.doc.content.size));
+  };
+  if (selection instanceof TextSelection) {
+    const [anchor, head] = [selection.anchor, selection.head].map((pos) => tr.doc.resolve(moved(pos)));
+    tr.setSelection(TextSelection.between(anchor, head));
+  } else if (selection instanceof NodeSelection && tr.doc.nodeAt(moved(selection.from))) {
+    tr.setSelection(NodeSelection.create(tr.doc, moved(selection.from)));
+  }
+}
+
+/** The most lines of the Markdown view a replacement changes as an edit that can be undone. */
+const UNDOABLE_LINES = 200;
+
+/** Makes `changes` ({from, to, text, expected?}) as one edit to undo. */
+function replaceRanges(changes) {
+  const sorted = [...changes].sort((a, b) => a.from - b.from);
+  if (mode === 'source') {
+    const before = source.value;
+    let text = '';
+    let at = 0;
+    for (const change of sorted) {
+      if (change.from < at || change.to > before.length) continue;
+      if (change.expected !== undefined && before.slice(change.from, change.to) !== change.expected) continue;
+      text += before.slice(at, change.from) + change.text;
+      at = change.to;
+    }
+    text += before.slice(at);
+    if (text !== before) {
+      // As an edit, a long stretch of lines takes the text box seconds (the time grows with the
+      // square of its length); as new text it is instant, but cannot be undone.
+      const span = before.slice(sorted[0].from, sorted[sorted.length - 1].to);
+      if (span.split('\n').length <= UNDOABLE_LINES) {
+        setSource(text);
+      } else {
+        const top = scrollY;
+        source.value = text;
+        fit(source);
+        source.setSelectionRange(0, 0);
+        window.scrollTo(0, top);
+        markDirty();
+        sendIdle();
+      }
+    }
+  } else if (editor && sorted.length) {
+    editor.commands.command(({ tr }) => {
+      if (sorted.length === 1) {
+        const [{ from, to, text, expected }] = sorted;
+        if (expected !== undefined
+          && (to > tr.doc.content.size || tr.doc.textBetween(from, to, '\n', '￼') !== expected)) return false;
+        if (text) tr.insertText(text, from, to);
+        else tr.delete(from, to);
+      } else {
+        replaceTogether(tr, sorted);
+        // The highlights are made again below, rather than each moved through the change.
+        tr.setMeta(findKey, { all: [], current: null });
+        tr.setMeta('preventAutolink', true);
+      }
+      return true;
+    });
+  }
+  // The app waits for these, changed or not.
+  findMatches();
+  if (mode === 'visual') sendIdle();
 }
 
 // ---------------------------------------------------------------- selecting and scrolling
@@ -974,8 +1196,7 @@ function select(from, to, ratio) {
     to = Math.max(from, Math.min(to, size));
     editor.chain().setTextSelection({ from, to }).run();
     editor.view.focus();
-    currentMatch = matches.find((m) => m.from === from && m.to === to) || null;
-    highlightMatches();
+    setCurrentMatch(matches.find((m) => m.from === from && m.to === to) || null);
     top = editor.view.coordsAtPos(from).top;
   }
   if (ratio === 0 && !reachRoom) {
@@ -1213,13 +1434,21 @@ host?.addEventListener('message', (event) => {
       post(reply);
       break;
     }
-    case 'find':
-      search = { query: message.query || '', matchCase: !!message.matchCase, wholeWords: !!message.wholeWords };
-      findMatches();
+    case 'find': {
+      const typing = message.query && message.query !== search.query;
+      setSearch(message);
+      if (typing) scheduleFind();
+      else findMatches();
       break;
+    }
     case 'select': select(message.from, message.to, message.ratio ?? 0.33); break;
     case 'setSource': setSource(message.markdown); break;
-    case 'replace': replaceRanges(message.changes || []); break;
+    case 'replace':
+      replaceRanges((message.changes || []).map(([from, to, text, expected]) => ({ from, to, text, expected })));
+      break;
+    case 'replaceAll':
+      replaceRanges(collectMatches().map(({ from, to }) => ({ from, to, text: message.text })));
+      break;
     case 'saved': dirty = false; break;
     case 'watchUse': watchUse = message.on; break;
     case 'focus':

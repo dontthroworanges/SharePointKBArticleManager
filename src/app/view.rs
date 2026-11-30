@@ -180,21 +180,38 @@ impl Editor {
                     .foreground(MUTED)
                     .font_size(12.0),
             ));
+        let badge = self.dirty && self.options.unsaved_badge;
         let title = Grid::new().background(palette.band_fill).children((
             // Settings has a back button at the top left, as in Notepad.
             TitleBar::new()
                 .is_back_button_visible(self.settings.is_some())
                 .on_back_requested(context.message(Msg::CloseSettings)),
             app,
-            TextBlock::new()
-                .text(self.document_title())
-                .foreground(palette.on_band)
-                .font_size(12.0)
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .max_lines(1)
+            // The badge keeps its width; a long name is cut short beside it.
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
                 .margin(Thickness::xy(CENTERED_TITLE_MARGIN, 0.0))
                 .horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center),
+                .vertical_alignment(VerticalAlignment::Center)
+                .children((
+                    TextBlock::new()
+                        .text(if badge {
+                            self.document_name()
+                        } else {
+                            self.document_title()
+                        })
+                        .foreground(palette.on_band)
+                        .font_size(12.0)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .max_lines(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .grid_column(0),
+                    if badge {
+                        unsaved_badge().in_column(1)
+                    } else {
+                        View::empty()
+                    },
+                )),
         ));
         let tabs = [
             ("File", Tab::File),
@@ -246,13 +263,14 @@ impl Editor {
         let rest = cells.len();
         cells.push(("rest".to_string(), cell(rest, View::empty(), false)));
         // The Settings gear, held at the right edge of the window above the ribbon's layout
-        // chevron: the same width, and the same margin from the edge as the ribbon's padding.
+        // chevron and centered over it. It is wider than the chevron (and nearer the edge), as its
+        // larger icon would be cut off inside the padding of a button as narrow.
         let gear = Button::new()
             .resource_overrides(band_resources(None, true))
             .on_click(context.message(Msg::OpenSettings))
-            .width(40.0)
+            .width(44.0)
             .min_width(0.0)
-            .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
+            .margin(Thickness::new(0.0, 0.0, 6.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Right)
             .vertical_alignment(VerticalAlignment::Stretch)
             .content(path_icon(icons::SETTINGS, 18.0))
@@ -526,9 +544,13 @@ impl Editor {
                     .column_spacing(24.0)
                     .vertical_alignment(VerticalAlignment::Center)
                     .children((
-                        // The left of the bar stays empty: no status messages, as in the web
-                        // editor.
-                        View::empty().in_column(0),
+                        // Word's word count. No status messages, as in the web editor.
+                        TextBlock::new()
+                            .text(self.words.map(words_label).unwrap_or_default())
+                            .font_size(12.0)
+                            .foreground(MUTED)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0),
                         self.view_switch(context).in_column(1),
                         self.zoom_slider(context).in_column(2),
                     )),
@@ -1279,7 +1301,10 @@ impl Editor {
             ));
         let count = self.matches.len();
         let summary: View = if self.query.is_empty() {
-            caption("Type in the box above to search this page.")
+            caption(
+                "Type in the box above to search this page. Put text in \"quotes\" to find exactly \
+                 that, or end it with * to find words that start with it.",
+            )
         } else if count == 0 {
             caption("No results")
         } else {
@@ -1306,27 +1331,23 @@ impl Editor {
                         .in_column(2),
                 ))
         };
+        // Only the rows on screen are built: a long page can have thousands of results.
+        let matches = Rc::clone(&self.matches);
+        let current = self.current_match;
+        // Less the pane's own border.
+        let width = self.explorer_width() - 2.0 * PANE_PADDING - 2.0;
+        let sender = context.sender();
         let list = ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-            .content(
-                StackPanel::new().spacing(2.0).keyed_children(
-                    self.matches
-                        .iter()
-                        .enumerate()
-                        .map(|(index, found)| {
-                            (
-                                themed_key(index),
-                                result_row(
-                                    context,
-                                    index,
-                                    found,
-                                    self.current_match == Some(index),
-                                ),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-            );
+            .content(ItemsRepeater::new().virtual_source(VirtualSource::new(
+                // The keys change with the theme and the number of rows.
+                (count as u64) << 25 | theme::current().key(),
+                count,
+                themed_key,
+                move |index| {
+                    result_row(&sender, index, &matches[index], current == Some(index), width)
+                },
+            )));
         Grid::new()
             .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
             .row_spacing(8.0)
@@ -1549,10 +1570,11 @@ fn outline_row(
 
 /// A search result: the match in bold with the text around it, like Word's results list.
 fn result_row(
-    context: &mut ViewContext<Editor>,
+    sender: &LocalSender<Msg>,
     index: usize,
     found: &SearchMatch,
     current: bool,
+    width: f64,
 ) -> View {
     let snippet = RichText::single_paragraph([
         RichTextInline::Run(RichTextRun::plain(found.before.clone())),
@@ -1564,21 +1586,53 @@ fn result_row(
         RichTextInline::Run(RichTextRun::plain(found.after.clone())),
     ]);
     let button = Button::new()
-        .on_click(context.message(Msg::GoToMatch(index)))
+        .style(ButtonStyle::Subtle)
+        .on_click(sender.message(Msg::GoToMatch(index)))
         .horizontal_alignment(HorizontalAlignment::Stretch)
-        .horizontal_content_alignment(HorizontalAlignment::Left);
-    let button = if current {
-        button.resource_overrides(active_resources())
+        .horizontal_content_alignment(HorizontalAlignment::Left)
+        .content(
+            RichTextBlock::new()
+                .paragraphs(snippet)
+                // Selectable text would take the click from the result button.
+                .is_text_selection_enabled(false)
+                .text_wrapping(TextWrapping::Wrap),
+        );
+    let palette = theme::current();
+    let (fill, stroke) = if current {
+        (palette.active, palette.active_border)
     } else {
-        button.style(ButtonStyle::Subtle)
+        (Color::transparent(), Color::transparent())
     };
-    button.content(
-        RichTextBlock::new()
-            .paragraphs(snippet)
-            // Selectable text would take the click from the result button.
-            .is_text_selection_enabled(false)
-            .text_wrapping(TextWrapping::Wrap),
-    )
+    // The current result's color is on a border behind its button: a button keeps the colors it
+    // was made with, so every move to another result would rebuild two rows. The rows are in an
+    // ItemsRepeater, which neither stretches them nor puts room between them.
+    Border::new()
+        .width(width)
+        .margin(Thickness::new(0.0, 0.0, 0.0, 2.0))
+        .background(fill)
+        .border_brush(stroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(4.0))
+        .content(button)
+}
+
+/// The title bar's badge for unsaved changes, as SharePoint's column formatting draws a yellow
+/// pill, with round ends (here 18 pixels high, to suit the title bar), dark gold on pale gold (its GoldFont and BgGold), in
+/// light and dark themes alike.
+fn unsaved_badge() -> View {
+    Border::new()
+        .height(18.0)
+        .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
+        .padding(Thickness::xy(8.0, 0.0))
+        .corner_radius(CornerRadius::uniform(9.0))
+        .background(Color::rgb(0xFF, 0xEB, 0xC0))
+        .content(
+            TextBlock::new()
+                .text("Unsaved")
+                .foreground(Color::rgb(0x8F, 0x62, 0x00))
+                .font_size(12.0)
+                .vertical_alignment(VerticalAlignment::Center),
+        )
 }
 
 /// A bordered message card, like Word's "This document doesn't have any headings" card.

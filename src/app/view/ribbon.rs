@@ -192,7 +192,7 @@ impl Editor {
                         Tool::new(
                             Icon::Path(icons::NEW_PAGE),
                             "New Document",
-                            "Start a new, empty document (Ctrl+N)",
+                            "Start a new, empty document in its own window (Ctrl+N)",
                             Command::New,
                         )
                         .labeled(),
