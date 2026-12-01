@@ -443,6 +443,45 @@ impl Editor {
                         .text_wrapping(TextWrapping::Wrap),
                 )),
             ),
+            DialogKind::PandocMissing(reason) => (
+                if reason.is_some() {
+                    "This Pandoc can't be used"
+                } else {
+                    "Export needs Pandoc"
+                },
+                "Get Pandoc",
+                StackPanel::new().spacing(12.0).width(420.0).children((
+                    TextBlock::new()
+                        .text(reason.clone().unwrap_or_else(|| {
+                            "Pandoc is not installed on this computer, or not where it is \
+                             usually found."
+                                .to_string()
+                        }))
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text(
+                            "The app exports with Pandoc, a free program. It can be installed for just your account. Get it from its web page, or go to \
+                             Settings for a command that installs it or to choose where it is. \
+                             Then export again.",
+                        )
+                        .foreground(MUTED)
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
+            ),
+            DialogKind::Exported(path) => (
+                "Export complete",
+                "Open",
+                ScrollViewer::new()
+                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                    .max_height(320.0)
+                    .content(
+                        TextBlock::new()
+                            .text(exported_text(path, &dialog.fields))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .width(420.0),
+                    ),
+            ),
             DialogKind::Discard(_) => (
                 "Save changes?",
                 "Save",
@@ -455,10 +494,17 @@ impl Editor {
             .is_open(true)
             .title(title)
             .primary_button_text(primary)
-            .close_button_text("Cancel")
+            .close_button_text(if matches!(dialog.kind, DialogKind::Exported(_)) {
+                "Close"
+            } else {
+                "Cancel"
+            })
             .on_closed(context.callback(Msg::DialogClosed));
         if matches!(dialog.kind, DialogKind::Discard(_)) {
             view = view.secondary_button_text("Don't save");
+        }
+        if matches!(dialog.kind, DialogKind::PandocMissing(_)) {
+            view = view.secondary_button_text("Open Settings");
         }
         view.content(content)
     }
@@ -1718,4 +1764,14 @@ fn tab_label(text: &str, selected: bool) -> View {
                     Brush::from(Color::transparent())
                 }),
         ))
+}
+
+/// What an export made, and what to know about it.
+fn exported_text(path: &std::path::Path, notes: &[String]) -> String {
+    let mut text = path.display().to_string();
+    for note in notes {
+        text += "\n\n• ";
+        text += note;
+    }
+    text
 }

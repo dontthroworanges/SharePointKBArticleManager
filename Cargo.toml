@@ -1,6 +1,6 @@
 [package]
 name = "kb-editor"
-version = "0.5.5"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 description = "SharePoint Article Manager: a native Markdown editor for SharePoint Knowledge Base articles"
@@ -16,9 +16,11 @@ raw-window-handle = "0.6"
 rfd = { version = "0.18.0", default-features = false }
 windows-collections = "0.100"
 windows-core = "0.100"
+windows-future = "0.100"
 windows-numerics = "0.100"
 windows-reactor = "0.100.0"
 windows-reference = "0.100"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [build-dependencies]
 windows-reactor-setup = "0.100.0"

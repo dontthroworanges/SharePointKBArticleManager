@@ -5,8 +5,12 @@
 
 mod app;
 mod bridge;
+mod docx;
+mod download;
+mod html;
 mod log;
 mod markdown;
+mod pandoc;
 mod webview;
 mod winui;
 

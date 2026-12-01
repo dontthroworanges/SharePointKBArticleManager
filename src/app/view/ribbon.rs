@@ -17,12 +17,21 @@ pub(super) const CHEVRON_WIDTH: f64 = 48.0;
 #[derive(Clone, Copy)]
 enum Icon {
     Path(&'static str),
+    /// Its work is under way.
+    Busy,
 }
 
 impl Icon {
     fn view(self) -> View {
-        let Self::Path(data) = self;
-        path_icon(data, 20.0)
+        match self {
+            Self::Path(data) => path_icon(data, 20.0),
+            Self::Busy => ProgressRing::new()
+                .is_indeterminate(true)
+                .is_active(true)
+                .width(20.0)
+                .height(20.0)
+                .into(),
+        }
     }
 }
 
@@ -174,6 +183,7 @@ impl Editor {
     /// The File tab: new, open and save, as Word for the web's File tab offers them.
     fn file_groups(&self, context: &mut ViewContext<Self>) -> Vec<Group> {
         let recent = self.recent_button(context);
+        let export = self.export_button(context);
         vec![
             Group::new(
                 "File",
@@ -229,6 +239,11 @@ impl Editor {
                 ]),
             ),
             Group::new(
+                "Export",
+                Shape::Large,
+                vec![Control::Button(export)],
+            ),
+            Group::new(
                 "Properties",
                 Shape::Large,
                 tools([Tool::new(
@@ -244,7 +259,6 @@ impl Editor {
 
     /// Open recent, beside Open: a menu of the files opened or saved lately.
     fn recent_button(&self, context: &mut ViewContext<Self>) -> Item {
-        const LABEL: &str = "Open Recent";
         let files = || {
             self.recent
                 .iter()
@@ -260,7 +274,6 @@ impl Editor {
             menu.push(MenuItem::separator("separator"));
             menu.push(MenuItem::item("clear", CLEAR_RECENT));
         }
-        // In the "More" menu, the same list as a submenu.
         let mut entries: Vec<Entry> = files()
             .map(|(index, label)| Entry::command(&label, Command::OpenRecent(index), true, false))
             .collect();
@@ -270,20 +283,61 @@ impl Editor {
             !self.recent.is_empty(),
             false,
         ));
+        self.menu_button(
+            Icon::Path(icons::RECENT),
+            "Open Recent",
+            "Open a file you opened or saved lately",
+            true,
+            Menu::new(menu, context.callback(Msg::OpenRecent)),
+            entries,
+        )
+    }
+
+    /// Export As: a menu of the formats the page can be exported in.
+    fn export_button(&self, context: &mut ViewContext<Self>) -> Item {
+        let ready = self.exporting.is_none();
+        let menu: Vec<MenuItem> = EXPORT_FORMATS
+            .iter()
+            .map(|&(label, _)| MenuItem::item(label, label))
+            .collect();
+        let entries = EXPORT_FORMATS
+            .iter()
+            .map(|&(label, format)| Entry::command(label, Command::Export(format), ready, false))
+            .collect();
+        self.menu_button(
+            if ready { Icon::Path(icons::EXPORT) } else { Icon::Busy },
+            if ready { "Export As" } else { "Exporting…" },
+            "Save a copy of the page in another format",
+            ready,
+            Menu::new(menu, context.callback(Msg::Export)),
+            entries,
+        )
+    }
+
+    /// A button that opens a menu. In the "More" menu, `entries` are the same as a submenu.
+    fn menu_button(
+        &self,
+        icon: Icon,
+        label: &str,
+        tip: &str,
+        enabled: bool,
+        menu: Menu,
+        entries: Vec<Entry>,
+    ) -> Item {
         let chevron = Viewbox::new()
             .width(10.0)
             .height(10.0)
             .slot(ViewboxSlot::Child, glyph("\u{E70D}"));
-        let icon = Icon::Path(icons::RECENT).view();
-        let button = Button::new().style(ButtonStyle::Subtle);
+        let icon = icon.view();
+        let button = Button::new().style(ButtonStyle::Subtle).is_enabled(enabled);
         let (button, content, width) = match self.ribbon_layout {
             RibbonLayout::SingleLine => (
                 button.height(34.0),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
-                    .children((icon, TextBlock::new().text(LABEL), chevron)),
-                24.0 + 20.0 + 8.0 + text_width(LABEL, 14.0) + 8.0 + 10.0,
+                    .children((icon, TextBlock::new().text(label), chevron)),
+                24.0 + 20.0 + 8.0 + text_width(label, 14.0) + 8.0 + 10.0,
             ),
             RibbonLayout::Classic => (
                 button.min_width(56.0).height(CLASSIC_HEIGHT),
@@ -293,24 +347,24 @@ impl Editor {
                     .children((
                         icon,
                         TextBlock::new()
-                            .text(LABEL)
+                            .text(label)
                             .font_size(12.0)
                             .horizontal_alignment(HorizontalAlignment::Center),
                         chevron,
                     )),
-                f64::max(56.0, 24.0 + text_width(LABEL, 12.0)),
+                f64::max(56.0, 24.0 + text_width(label, 12.0)),
             ),
         };
         let button = button
             // Reactor crashes on a tooltip around a view with a menu, so the content carries it.
-            .content(content.tooltip("Open a file you opened or saved lately"))
-            .menu(Menu::new(menu, context.callback(Msg::OpenRecent)));
+            .content(content.tooltip(tip))
+            .menu(menu);
         Item::new(
             // In a container of its own, so switching tabs replaces it whole, with its menu.
             Border::new().content(button),
             width,
             vec![Entry::Submenu {
-                label: LABEL.to_string(),
+                label: label.to_string(),
                 entries,
             }],
         )
@@ -653,7 +707,7 @@ impl Editor {
         let percent = (self.zoom * 100.0).round() as u16;
         // Page Width has its own button; while it is on, no percentage is picked, so choosing
         // one (even 100%) leaves it.
-        let preset = if self.page_fit {
+        let preset = if self.page_fit.is_some() {
             None
         } else {
             ZOOM_PRESETS.iter().position(|&p| p == percent)
@@ -678,7 +732,7 @@ impl Editor {
                             &format!("{p}%"),
                             Command::Zoom(Zoom::To(p)),
                             true,
-                            !self.page_fit && p == percent,
+                            self.page_fit.is_none() && p == percent,
                         )
                     })
                     .collect(),
@@ -742,7 +796,7 @@ impl Editor {
                             "Page Width: the page as wide as the window, at 100%",
                             Command::Zoom(Zoom::PageWidth),
                         )
-                        .active(self.page_fit),
+                        .active(self.page_fit.is_some()),
                     ),
                     Control::Tool(Tool::new(
                         Icon::Path(icons::ZOOM_OUT),

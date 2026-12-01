@@ -28,7 +28,7 @@ Every element from Microsoft's [Create and edit a SharePoint Knowledge Base manu
 
 | Feature | Where in the app |
 | --- | --- |
-| Headings 1–6, Paragraph, Quote | Home › Styles box and right-click menu (each style shown in its own look, as in the SharePoint web editor), Quote button, Ctrl+Alt+1–6, Ctrl+Shift+N |
+| Headings 1–6, Paragraph, Quote | Home › Styles box (each style shown in its own look, as in the SharePoint web editor), right-click › Styles, Quote button, Ctrl+Alt+1–6, Ctrl+Shift+N |
 | Bold, italic, strikethrough, `==highlight==` | Home, Ctrl+B / Ctrl+I / Ctrl+Shift+X / Ctrl+Shift+H |
 | Inline code, inline math `$…$` | Home, Ctrl+Alt+C |
 | Bulleted, numbered and task lists, nesting. Enter starts the next item of the same kind (Enter on an empty item ends the list); wrapped lines line up with the item's text | Home, Ctrl+Shift+L, Tab / Shift+Tab |
@@ -40,9 +40,12 @@ Every element from Microsoft's [Create and edit a SharePoint Knowledge Base manu
 | Horizontal rule | Insert › Divider |
 | Document properties: custom properties (YAML front matter), the document's dictionary of ignored spellings (Edit Dictionary), and the file's size and dates | File › Document Properties, which opens Settings › Document Properties |
 | Markdown source | View › Markdown, or the Visual / Markdown buttons beside the zoom in the status bar |
+| Web pages (.html) | File › Export As › Web Page (.html): one file with its styles and pictures in it, looking as the visual editor does, with check boxes and equations (MathML) and no scripts. Pictures that cannot be downloaded are shown from their addresses. Needs Pandoc, as below |
+| PDFs (.pdf) | File › Export As › PDF (.pdf): the web page above, printed on Letter paper with the margins of exported Word documents, with bookmarks of its headings and tags for screen readers. Pictures that cannot be downloaded become links, and links to files beside the page become text. Needs Pandoc, as below |
+| Word documents (.docx) | File › Export As › Microsoft Word (.docx). Needs [Pandoc](https://pandoc.org) 3.1.11 or later, which you install yourself: for just your account with its installer or `winget install --source winget --exact --id JohnMacFarlane.Pandoc`, or from its ZIP file. The app finds it in its usual folders or on PATH, or where Settings › Options › Pandoc says. Web pictures are downloaded into the document; videos, and pictures that cannot be downloaded, become links. `[[Page name]]` links become text, and diagrams their source |
 | Word count | Left of the status bar: the words on the page, updated as you type. Equations, pictures and properties are not counted |
 | Zoom 10–500% | Status bar slider, View › Zoom, Ctrl++ / Ctrl+- / Ctrl+0, Ctrl+mouse wheel over the page |
-| Page Width | View › Page Width (its own button beside the zoom box): the page as wide as the window leaves room for, at 100% |
+| Page Width | View › Page Width (its own button beside the zoom box): the page as wide as the window leaves room for, at 100%. Clicking it again goes back to the zoom from before |
 | Ribbon layouts | Chevron at the end of the ribbon: Single Line Ribbon (one row of small buttons) or Classic Ribbon (groups with large buttons and group names), as in Word for the web |
 | Narrow windows | Ribbon commands (whole groups in the Classic ribbon) that do not fit move into a “More” (…) menu on every tab |
 | Light and dark themes, Mica | View › Theme: follow Windows, Light or Dark. The window uses the Mica backdrop; the page stays white in every theme (unless View › Switch Background is on). The title and tabs sit on Mica too, with no color of their own; the selected tab is underlined in the Windows accent color |
@@ -50,7 +53,7 @@ Every element from Microsoft's [Create and edit a SharePoint Knowledge Base manu
 | Dark page | View › Switch Background, as in Word: the page goes dark. The saved file is unchanged |
 | Remembered between sessions | Window position and size (and whether it was maximized), theme, ribbon layout, Switch Background, the Document Editor's width and the choices in Settings (including Always show the Document Editor), in `%APPDATA%\SharePoint Article Manager\settings.txt` (settings saved under the app's old name, KB Page Editor, are picked up) |
 | Title bar | The app's name and version at the left; the open document's name centered, followed by "(Unsaved)" when it has changes, or a yellow badge like a SharePoint column pill (Settings › Options › Unsaved badge). For two seconds after a save, a green "Saved" tag follows the name (less if the page is changed or another document is opened first). File › Save is greyed out while the file is up to date. File is a ribbon tab (New Document, Open, Rename, Save, Save As) like Home, Insert, Review, View and Properties. File › New Document (Ctrl+N) opens a new window and leaves the current document open. File › Rename renames the open file in its folder, in a dialog; without an extension the name keeps the file's own (.md) |
-| Right-click menu | The page's own menu: spelling suggestions, Cut, Copy, Paste and Select All |
+| Right-click menu | The page's own menu: spelling suggestions, Cut, Copy, Paste and Select All, with a Styles submenu added (not in tables or code) that marks the style in use |
 | Help | Help › About: opens Settings › About (version, description and a link to the project on GitHub). Help › Microsoft Resources: opens Microsoft's guide to creating and editing knowledge base articles in the browser |
 | Settings | The gear at the right end of the tabs shows Settings over the whole window below the title bar, as in Notepad; the back arrow at the top left of the title bar returns to the page. Categories run down the left, as in Windows 11 Settings: Options and About. Options › Always show the Document Editor opens the Document Editor pane at every start (it can still be closed while working). Options › Show heading styles in Navigation adds each heading's style, such as (H2), in grey after its name in the Navigation pane. Options › Space below the cursor keeps blank page below the line being typed (none, a quarter, a third or half the window; a third by default) |
 | Document Editor: Navigation (heading outline: click to jump, collapse), Find (click a result to go to it), Replace, Spelling. Searching for "text" in quotes finds exactly that: same case, not inside a longer word. text* finds the words that start with it, to their ends; drag its right edge to resize (tools that no longer fit move into a "…" menu) | Review › Navigation / Find / Replace / Spelling (each opens its tool; click again to close), Ctrl+F, Ctrl+H |
@@ -80,6 +83,7 @@ src/
   markdown/          Markdown ↔ document model (comrak), with round-trip tests
   bridge.rs          document model ↔ the page's document (ProseMirror JSON), with round-trip tests
   app/mod.rs         editor state, commands, files, dialogs (windows-reactor component)
+  app/export.rs, app/pdf.rs   File › Export As; printing the PDF
   app/page.rs        the page's WebView2: its settings, files and message channel
   app/keys.rs        window-wide shortcuts while focus is in the ribbon or the panes
   app/view.rs        ribbon, page, Document Editor, status bar
@@ -91,6 +95,7 @@ src/
   app/file_info.rs   the file's size and dates, for Document Properties
   app/settings.rs    what is remembered between sessions (window placement, View choices)
   app/view/settings_page.rs Settings: Options and About (gear at the right of the tabs)
+  app/style_menu.rs  the styles in the page's right-click menu
   app/styles_box.rs  the Styles box list, each style in its own look
   app/view/icons.rs  Fluent UI icons as XAML path markup, generated by tools/fluent-icons.ps1
   app/theme.rs       light and dark themes, accent colors
@@ -112,7 +117,9 @@ The app and the page talk in JSON messages, listed at the top of `web/editor.js`
 
 The Markdown view is a plain text box on the same page. Switching to it sends the page's Markdown; switching back rebuilds the visual page only if the Markdown changed.
 
-**Checking it.** `KB_SELF_TEST=<out.md>` opens the file given on the command line, switches to the Markdown view and back, checks spelling and saves to `out.md`, then quits; with `KB_EDITOR_LOG` set, each step is logged. `KB_SELF_TEST_QUERY=<text>` also searches for the text and makes the first result bold; `KB_SELF_TEST_REPLACE=<text>` replaces every result of that search; `KB_SELF_TEST_FIX=1` applies every spelling suggestion before saving; `KB_SELF_TEST_LEVEL=<1-6>` gives every heading that level, and 0 makes them paragraphs.
+**Checking it.** `KB_SELF_TEST=<out.md>` opens the file given on the command line, switches to the Markdown view and back, checks spelling and saves to `out.md`, then quits; with `KB_EDITOR_LOG` set, each step is logged. `KB_SELF_TEST_QUERY=<text>` also searches for the text and makes the first result bold; `KB_SELF_TEST_REPLACE=<text>` replaces every result of that search; `KB_SELF_TEST_FIX=1` applies every spelling suggestion before saving; `KB_SELF_TEST_LEVEL=<1-6>` gives every heading that level, and 0 makes them paragraphs; `KB_SELF_TEST_EXPORT=<out.docx>` (or `.html`, `.pdf`) also exports. `cargo test -- --ignored` exports the samples with the installed Pandoc (or the one in `KB_PANDOC`), into `KB_EXPORT_FOLDER` if that is set.
+
+**Export.** The page's Markdown is parsed as always and turned into Pandoc's JSON form of a document (`src/markdown/pandoc.rs`), so Pandoc never reads the dialect itself. `src/pandoc.rs` finds Pandoc and runs it by its full path, in its sandbox and with a time limit; pictures are downloaded with WinHTTP (`src/download.rs`) and handed to it. The Word styles are in `assets/word-reference.docx`, made by `tools/word-reference.ps1` from the values in `web/editor.css`: a change to one needs the other. `src/docx.rs` then changes what styles cannot say, such as list indents. For HTML, `src/html.rs` puts what Pandoc makes into a document with the styles in `assets/export.css`, also from `web/editor.css`. A PDF is that HTML, loaded without scripts in a second WebView2 that is never shown and printed by its `Page.printToPDF` (`src/app/pdf.rs`).
 
 ### Patches to windows-reactor
 

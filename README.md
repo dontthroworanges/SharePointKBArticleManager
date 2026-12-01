@@ -16,6 +16,7 @@ SharePoint Article Manager is a "What You See is What You Get" (WYSIWYG) text ed
 - Change the style of one or more headings from the Navigation pane
 - Find and Replace (One, All, Ignore One, Ignore All), with exact ("term") and wildcard (term*) searches
 - Word count
+- Export as Microsoft Word (.docx), PDF or HTML, using [Pandoc](https://pandoc.org), which you install separately
 - Optional SharePoint-style "Unsaved" badge (Settings), and a brief green "Saved" tag after each save
 - Windows native spell check in the Visual and Markdown editors, with ignored words kept in each document's own `Dictionary` property
 - Document properties (YAML front matter), dictionary and file properties on one page
@@ -27,12 +28,11 @@ These planned features have yet to be explorered so they may not be feasible to 
 - [ ] Local Document management and quick linking
 - [ ] Direct connection to SharePoint Document library
 - [ ] Microsoft Word .DOCX Import and conversion
-- [ ] Export of Markdown into HTML or PDF. 
 
 ## Known limitations of this version
 
 - Mermaid diagrams and equations are edited as source text. There is no rendered preview yet.
-- The right-click menu is the page's own: it has the spelling suggestions, but not the paragraph styles the RichEdit version added to it.
+- The right-click menu is the page's own, with the paragraph styles added to it as plain names. They are not offered in tables or code.
 - Table column alignment (`:---:`) is kept but not shown, and a column added on the page has none.
 - In the Markdown view, a replacement across more than 200 lines can't be undone.
 - The status bar has no messages besides the word count; problems (a file that could not be saved, for example) show in a bar above the page until closed.

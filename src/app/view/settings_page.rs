@@ -4,6 +4,8 @@
 //! name, a description and its control.
 
 use super::*;
+use crate::app::export::PandocState;
+use crate::pandoc::Missing;
 
 /// The width of the categories pane.
 const PANE_LENGTH: f64 = 280.0;
@@ -124,6 +126,9 @@ impl Editor {
                      in place of \"(Unsaved)\".",
                     toggle(self.options.unsaved_badge, context.callback(Msg::UnsavedBadge)),
                 ),
+                section("Export"),
+                self.pandoc_card(context),
+                self.get_pandoc_card(context),
                 section("Document Editor"),
                 card(
                     "Always show the Document Editor",
@@ -165,6 +170,67 @@ impl Editor {
                         .into(),
                 ),
             ],
+        )
+    }
+}
+
+impl Editor {
+    /// The Pandoc that export uses, or why there is none.
+    fn pandoc_card(&self, context: &mut ViewContext<Self>) -> View {
+        let description = match &self.pandoc {
+            PandocState::Unknown | PandocState::Checking => "Looking for it…".to_string(),
+            PandocState::Found(pandoc) => {
+                format!("Version {} at {}", pandoc.version, pandoc.path.display())
+            }
+            PandocState::Missing(Missing::NotInstalled) => {
+                "Not found. The app exports with Pandoc, a free program that you install."
+                    .to_string()
+            }
+            PandocState::Missing(Missing::Unusable(reason)) => reason.clone(),
+        };
+        let button = |label: &str, click: Callback<()>| {
+            Button::new()
+                .on_click(click)
+                .content(TextBlock::new().text(label))
+        };
+        let again = button("Check again", context.message(Msg::CheckPandoc));
+        let choose = button("Choose location…", context.message(Msg::ChoosePandoc));
+        let forget = if self.pandoc_path.is_some() {
+            button("Find it for me", context.message(Msg::ForgetPandoc))
+        } else {
+            View::empty()
+        };
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((again, choose, forget));
+        card("Pandoc", &description, buttons)
+    }
+
+    /// How to get Pandoc, while there is none.
+    fn get_pandoc_card(&self, context: &mut ViewContext<Self>) -> View {
+        if !matches!(self.pandoc, PandocState::Missing(_)) {
+            return View::empty();
+        }
+        let copy = Button::new()
+            .on_click(context.message(Msg::CopyPandocCommand))
+            .content(TextBlock::new().text(if self.pandoc_copied {
+                "Copied"
+            } else {
+                "Copy install command"
+            }));
+        let get = Button::new()
+            .on_click(context.message(Msg::GetPandoc))
+            .content(TextBlock::new().text("Get Pandoc"));
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((get, copy));
+        card(
+            "Install Pandoc",
+            "Its installer and its ZIP file can be used for just your account. Or paste the \
+             command into Windows Terminal. Then choose Check again.",
+            buttons,
         )
     }
 }

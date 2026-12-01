@@ -1,14 +1,36 @@
-Microsoft.Web.WebView2.Core.ICoreWebView2::{Navigate, PostWebMessageAsJson, WebMessageReceived, Settings, OpenDevToolsWindow, NavigationStarting, NewWindowRequested}
+Microsoft.Web.WebView2.Core.ICoreWebView2::{Navigate, PostWebMessageAsJson, WebMessageReceived, Settings, OpenDevToolsWindow, NavigationStarting, NavigationCompleted, NewWindowRequested, ProcessFailed, CallDevToolsProtocolMethodAsync}
+Microsoft.Web.WebView2.Core.ICoreWebView2_2::{Environment}
 Microsoft.Web.WebView2.Core.ICoreWebView2_3::{SetVirtualHostNameToFolderMapping}
+Microsoft.Web.WebView2.Core.ICoreWebView2_11::{ContextMenuRequested}
+Microsoft.Web.WebView2.Core.ICoreWebView2Environment9::{CreateContextMenuItem}
+Microsoft.Web.WebView2.Core.ICoreWebView2ContextMenuRequestedEventArgs::{MenuItems, ContextMenuTarget, GetDeferral}
+Microsoft.Web.WebView2.Core.ICoreWebView2ContextMenuTarget::{IsEditable}
+Microsoft.Web.WebView2.Core.ICoreWebView2ContextMenuItem::{Name, Kind, IsChecked, Children, CustomItemSelected}
+Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuItemKind
+Microsoft.Web.WebView2.Core.CoreWebView2Environment::{}
+Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuRequestedEventArgs::{}
+Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuTarget::{}
+Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuItem::{}
+Windows.Foundation.Deferral::{}
+Windows.Foundation.IDeferral::{Complete}
+Windows.Storage.Streams.IRandomAccessStream::{}
 Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind
 Microsoft.Web.WebView2.Core.ICoreWebView2WebMessageReceivedEventArgs::{WebMessageAsJson}
 Microsoft.Web.WebView2.Core.ICoreWebView2NavigationStartingEventArgs::{Uri, Cancel}
 Microsoft.Web.WebView2.Core.ICoreWebView2NewWindowRequestedEventArgs::{Uri, Handled}
-Microsoft.Web.WebView2.Core.ICoreWebView2Settings::{AreDevToolsEnabled, AreDefaultContextMenusEnabled, IsStatusBarEnabled, IsZoomControlEnabled}
+Microsoft.Web.WebView2.Core.ICoreWebView2Settings::{IsScriptEnabled, AreDevToolsEnabled, AreDefaultContextMenusEnabled, IsStatusBarEnabled, IsZoomControlEnabled}
 Microsoft.Web.WebView2.Core.ICoreWebView2Settings3::{AreBrowserAcceleratorKeysEnabled}
 Microsoft.Web.WebView2.Core.CoreWebView2::{}
 Microsoft.Web.WebView2.Core.CoreWebView2Settings::{}
 Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs::{}
 Microsoft.Web.WebView2.Core.CoreWebView2NavigationStartingEventArgs::{}
 Microsoft.Web.WebView2.Core.CoreWebView2NewWindowRequestedEventArgs::{}
+Microsoft.Web.WebView2.Core.ICoreWebView2Environment::{CreateCoreWebView2ControllerAsync}
+Microsoft.Web.WebView2.Core.ICoreWebView2Controller::{IsVisible, CoreWebView2, Close}
+Microsoft.Web.WebView2.Core.ICoreWebView2ControllerWindowReferenceStatics::{CreateFromWindowHandle}
+Microsoft.Web.WebView2.Core.ICoreWebView2NavigationCompletedEventArgs::{IsSuccess}
+Microsoft.Web.WebView2.Core.CoreWebView2Controller::{}
+Microsoft.Web.WebView2.Core.CoreWebView2ControllerWindowReference::{CreateFromWindowHandle}
+Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs::{}
+Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedEventArgs::{}
 Windows.Foundation.TypedEventHandler

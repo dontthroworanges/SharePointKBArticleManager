@@ -5,7 +5,7 @@ use comrak::nodes::{ListType, NodeValue, TableAlignment};
 use comrak::{Arena, Node, Options, parse_document};
 
 /// Info string of the fenced block that stands in for a `:::image` line while comrak parses.
-const MEDIA_FENCE: &str = "kb-media";
+pub(super) const MEDIA_FENCE: &str = "kb-media";
 
 pub fn parse(source: &str) -> Document {
     let prepared = wrap_media_lines(&source.replace("\r\n", "\n"));
@@ -370,7 +370,7 @@ fn collect_inlines<'a>(node: Node<'a>, style: Style, link: Option<&Link>, out: &
     }
 }
 
-fn plain_text<'a>(node: Node<'a>) -> String {
+pub(super) fn plain_text<'a>(node: Node<'a>) -> String {
     let mut text = String::new();
     for descendant in node.descendants() {
         match &descendant.data().value {
@@ -500,7 +500,7 @@ pub(super) fn is_media_line(line: &str) -> bool {
 
 /// Replaces each `:::image …:::` line outside code fences with a fenced block so comrak keeps
 /// it intact (URLs and alt text would otherwise be parsed as emphasis or links).
-fn wrap_media_lines(source: &str) -> String {
+pub(super) fn wrap_media_lines(source: &str) -> String {
     let mut output = String::with_capacity(source.len() + 64);
     let mut fence: Option<String> = None;
     for line in source.split('\n') {

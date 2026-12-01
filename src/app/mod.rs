@@ -7,14 +7,17 @@
 
 mod default_app;
 mod dictionary;
+mod export;
 mod file_info;
 mod heading_menu;
 mod heading_selection;
 mod keys;
 mod page;
+mod pdf;
 mod recent;
 mod settings;
 mod spelling;
+mod style_menu;
 mod styles_box;
 mod theme;
 mod view;
@@ -158,6 +161,8 @@ pub enum Command {
     ClearRecent,
     Save,
     SaveAs,
+    /// File › Export As: a copy of the page in another format.
+    Export(ExportFormat),
     /// File › Rename: rename the open file where it is.
     Rename,
     /// Help › About: Settings › About (the version, what the app is, where it lives).
@@ -190,6 +195,13 @@ pub enum Command {
     Mode(Mode),
 }
 
+/// The formats in File › Export As: label and format.
+pub const EXPORT_FORMATS: [(&str, ExportFormat); 3] = [
+    ("Microsoft Word (.docx)", ExportFormat::Word),
+    ("PDF (.pdf)", ExportFormat::Pdf),
+    ("Web Page (.html)", ExportFormat::Html),
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Insert {
     Table,
@@ -214,6 +226,10 @@ pub enum DialogKind {
     Rename,
     /// Document Properties › Edit Dictionary: the words, one on each line.
     Dictionary,
+    /// Export needs Pandoc, and there is none, or (for this reason) not one that can be used.
+    PandocMissing(Option<String>),
+    /// The page was exported to this file; the fields are what to know about it.
+    Exported(PathBuf),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -245,6 +261,8 @@ pub enum Msg {
     /// A click in the ribbon's "More" menu, by label.
     MoreMenu(String),
     StyleChosen(Option<usize>),
+    /// A style chosen in the page's right-click menu.
+    MenuStyle(ParagraphKind),
     Tab(Option<String>),
     PropertyKey(usize, String),
     PropertyValue(usize, String),
@@ -271,6 +289,8 @@ pub enum Msg {
     RibbonLayout(String),
     /// A choice in File › Open recent, by label.
     OpenRecent(String),
+    /// A choice in File › Export As, by label.
+    Export(String),
     /// A choice in View › Theme.
     ThemeChosen(Option<usize>),
     /// The status bar zoom slider moved (its position, 0 to 100).
@@ -333,6 +353,31 @@ pub enum Msg {
     ChooseDefaultApp,
     /// The pointer came to the Settings page, perhaps back from Windows Settings.
     CheckDefaultApp,
+    /// Pandoc was looked for, to export this Markdown with (to this file, if known).
+    ExportReady(
+        ExportFormat,
+        String,
+        Option<PathBuf>,
+        Result<crate::pandoc::Pandoc, crate::pandoc::Missing>,
+    ),
+    /// The steps of a PDF (see `pdf`): its HTML was made, there is a WebView2 to print it, the
+    /// HTML is loaded there.
+    PdfPrepared(PathBuf, Result<pdf::Prepared, String>),
+    PdfView(Result<crate::webview::CoreWebView2Controller, String>),
+    PdfLoaded(Result<(), String>),
+    /// The page was exported to this file, or why it was not.
+    Exported(PathBuf, Result<crate::pandoc::Notes, String>),
+    /// Settings › Options › Pandoc: look for it, the results of that (by number), choose where
+    /// it is, find it again without that, copy the command that installs it, get it.
+    CheckPandoc,
+    PandocChecked(
+        u32,
+        Result<crate::pandoc::Pandoc, crate::pandoc::Missing>,
+    ),
+    ChoosePandoc,
+    ForgetPandoc,
+    CopyPandocCommand,
+    GetPandoc,
 }
 
 /// What a copy of the page's content was asked for.
@@ -343,6 +388,8 @@ enum Purpose {
         path: PathBuf,
         then: Option<Pending>,
     },
+    /// Export it in a format, to this file if it is known already.
+    Export(ExportFormat, Option<PathBuf>),
     /// Show it as Markdown.
     ToSource,
     /// Show the Markdown typed in the source view as the visual page.
@@ -473,6 +520,18 @@ pub struct Editor {
     recent: Vec<PathBuf>,
     /// Markdown files open in this app, as last checked.
     is_default_app: bool,
+    /// Where Pandoc is, if chosen in Settings; what was last found; and the number and task of
+    /// the last check.
+    pub(super) pandoc_path: Option<PathBuf>,
+    pub(super) pandoc: export::PandocState,
+    pandoc_checks: u32,
+    pandoc_task: Option<ComponentTask>,
+    /// The command that installs Pandoc was copied.
+    pub(super) pandoc_copied: bool,
+    /// The export under way.
+    pub(super) exporting: Option<ComponentTask>,
+    /// The PDF it is making.
+    printing: Option<pdf::Printing>,
     properties: Properties,
     /// The WebView2 the page runs in, and the channel to it.
     pub(super) web: ElementRef<WebView2>,
@@ -578,8 +637,8 @@ pub struct Editor {
     /// Page zoom, 1.0 for 100%.
     zoom: f64,
     /// View › Page Width: the page's width follows the window's, with no upper limit
-    /// (the zoom stays at 100%).
-    page_fit: bool,
+    /// (the zoom stays at 100%). Holds the zoom to go back to when it is turned off.
+    page_fit: Option<f64>,
     /// Wheel movement with Ctrl held not yet turned into a zoom step (a touchpad sends a notch
     /// in pieces).
     wheel_zoom: i32,
@@ -625,8 +684,30 @@ pub enum Zoom {
     Out,
     /// A percentage.
     To(u16),
-    /// Word's Page Width: the page as wide as the window leaves room for, at 100%.
+    /// Word's Page Width, on or off: the page as wide as the window leaves room for, at 100%.
+    /// Turning it off goes back to the zoom from before it was turned on.
     PageWidth,
+}
+
+impl Zoom {
+    /// The zoom and [`Editor::page_fit`] after this change.
+    fn apply(self, zoom: f64, page_fit: Option<f64>) -> (f64, Option<f64>) {
+        // Word steps to the next multiple of 10%.
+        let percent = (zoom * 100.0).round();
+        let target = match self {
+            Self::In => ((percent / 10.0).floor() + 1.0) * 10.0,
+            Self::Out => ((percent / 10.0).ceil() - 1.0) * 10.0,
+            Self::To(percent) => f64::from(percent),
+            Self::PageWidth => {
+                return match page_fit {
+                    Some(before) => (before, None),
+                    None => (1.0, Some(zoom)),
+                };
+            }
+        };
+        // Any other zoom leaves Page Width, and the page goes back to its usual width.
+        ((target / 100.0).clamp(MIN_ZOOM, MAX_ZOOM), None)
+    }
 }
 
 /// The wheel movement of one notch of a mouse wheel; a touchpad sends smaller amounts.
@@ -739,6 +820,13 @@ impl Component for Editor {
             path: None,
             recent: recent::load(),
             is_default_app: false,
+            pandoc_path: saved.pandoc.as_ref().map(PathBuf::from),
+            pandoc: Default::default(),
+            pandoc_checks: 0,
+            pandoc_task: None,
+            pandoc_copied: false,
+            exporting: None,
+            printing: None,
             properties: Properties::None,
             web: ElementRef::new(),
             page: page::Page::default(),
@@ -814,7 +902,7 @@ impl Component for Editor {
             root_hooked: false,
             overflow_commands: Default::default(),
             zoom: 1.0,
-            page_fit: false,
+            page_fit: None,
             wheel_zoom: 0,
             theme: theme::THEMES
                 .iter()
@@ -879,12 +967,16 @@ impl Editor {
             Msg::PageInit => self.init_page(context),
             Msg::PageCore(core) => {
                 let sender = context.sender();
-                if let Err(error) = self
-                    .page
-                    .attach(core, move |json| {
+                let styles = context.sender();
+                if let Err(error) = self.page.attach(
+                    core,
+                    move |json| {
                         sender.send(Msg::Page(json));
-                    })
-                {
+                    },
+                    move |kind| {
+                        styles.send(Msg::MenuStyle(kind));
+                    },
+                ) {
                     self.report(format!("The page could not be set up: {error}"));
                 }
             }
@@ -920,6 +1012,11 @@ impl Editor {
                 }
             }
             Msg::StyleChosen(None) => {}
+            Msg::MenuStyle(kind) => {
+                // For the text in the page, not headings selected in the Navigation pane.
+                self.selected_headings.clear();
+                self.run(Command::Kind(kind));
+            }
             Msg::Tab(Some(text)) => {
                 self.tab = match text.as_str() {
                     "File" => {
@@ -999,9 +1096,30 @@ impl Editor {
             }
             Msg::OpenSettings => {
                 self.is_default_app = default_app::is_default();
+                self.check_pandoc(context);
                 self.settings = Some(SettingsCategory::Options);
             }
             Msg::CheckDefaultApp => self.is_default_app = default_app::is_default(),
+            Msg::Export(label) => {
+                if let Some(&(_, format)) =
+                    EXPORT_FORMATS.iter().find(|(name, _)| *name == label)
+                {
+                    self.run(Command::Export(format));
+                }
+            }
+            Msg::ExportReady(format, markdown, target, found) => {
+                self.export_with(format, markdown, target, found, context);
+            }
+            Msg::PdfPrepared(target, prepared) => self.pdf_prepared(target, prepared, context),
+            Msg::PdfView(view) => self.pdf_view(view, context),
+            Msg::PdfLoaded(loaded) => self.pdf_loaded(loaded, context),
+            Msg::Exported(target, result) => self.exported(target, result),
+            Msg::CheckPandoc => self.check_pandoc(context),
+            Msg::PandocChecked(check, found) => self.pandoc_checked(check, found),
+            Msg::ChoosePandoc => self.choose_pandoc(context),
+            Msg::ForgetPandoc => self.forget_pandoc(context),
+            Msg::CopyPandocCommand => self.copy_pandoc_command(),
+            Msg::GetPandoc => open_url(crate::pandoc::DOWNLOAD_URL),
             Msg::ChooseDefaultApp => {
                 if let Err(error) = default_app::choose() {
                     self.report(format!("The default app could not be set: {error}"));
@@ -1019,6 +1137,9 @@ impl Editor {
                     .find(|(name, ..)| Some(*name) == tag.as_deref())
                 {
                     self.is_default_app = default_app::is_default();
+                    if category == SettingsCategory::Options && self.settings != Some(category) {
+                        self.check_pandoc(context);
+                    }
                     self.settings = Some(category);
                 }
             }
@@ -1089,7 +1210,7 @@ impl Editor {
                 // Ignore the slider echoing a zoom set elsewhere.
                 if (zoom - self.zoom).abs() > 0.005 {
                     self.zoom = zoom;
-                    self.page_fit = false;
+                    self.page_fit = None;
                 }
             }
             Msg::ZoomPreset(Some(index)) => {
@@ -1284,7 +1405,7 @@ impl Editor {
         let settings = json!({
             "type": "settings",
             "zoom": self.zoom,
-            "fit": self.page_fit,
+            "fit": self.page_fit.is_some(),
             "darkPage": self.dark_page,
             // Points to pixels.
             "bodyPx": f64::from(self.options.paragraph_size) * 4.0 / 3.0,
@@ -1370,6 +1491,7 @@ impl Editor {
             // A click or typing in the page: styles are for the cursor again.
             "used" => self.selected_headings.clear(),
             "state" => self.read_state(&message),
+            "menu" => self.page.menu_reply(&message),
             "idle" => {
                 self.words = message["words"].as_u64();
                 if let Some(outline) = message["outline"].as_array() {
@@ -1489,6 +1611,13 @@ impl Editor {
                 {
                     self.continue_pending(pending);
                 }
+            }
+            Purpose::Export(format, target) => {
+                let markdown = match message["markdown"].as_str() {
+                    Some(markdown) => markdown.to_string(),
+                    None => self.markdown_of(&message["doc"]),
+                };
+                self.find_pandoc_for_export(format, markdown, target, context);
             }
             Purpose::ToSource => {
                 let markdown = self.markdown_of(&message["doc"]);
@@ -1613,6 +1742,10 @@ impl Editor {
             unsaved_badge: self.options.unsaved_badge,
             cursor_space: Some(self.options.cursor_space),
             paragraph_size: Some(self.options.paragraph_size),
+            pandoc: self
+                .pandoc_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
         };
         if *settings != next {
             next.save_changes(&settings);
@@ -1709,6 +1842,7 @@ impl Editor {
             Command::About => self.settings = Some(SettingsCategory::About),
             Command::OpenUrl(url) => open_url(url),
             Command::SaveAs => self.save(true, None),
+            Command::Export(format) => self.export(format, None),
             Command::Rename => {
                 // Only a page saved to a file has a name to change.
                 if let Some(path) = &self.path {
@@ -1731,17 +1865,7 @@ impl Editor {
                 self.settings = Some(SettingsCategory::Properties);
             }
             Command::Zoom(change) => {
-                // Word steps to the next multiple of 10%.
-                let percent = (self.zoom * 100.0).round();
-                let target = match change {
-                    Zoom::In => ((percent / 10.0).floor() + 1.0) * 10.0,
-                    Zoom::Out => ((percent / 10.0).ceil() - 1.0) * 10.0,
-                    Zoom::To(percent) => f64::from(percent),
-                    Zoom::PageWidth => 100.0,
-                };
-                // Any other zoom leaves Page Width, and the page goes back to its usual width.
-                self.page_fit = change == Zoom::PageWidth;
-                self.zoom = (target / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
+                (self.zoom, self.page_fit) = change.apply(self.zoom, self.page_fit);
             }
             Command::Search(tab) => {
                 if !self.show_navigation {
@@ -1869,7 +1993,9 @@ impl Editor {
             DialogKind::EditMedia(_)
             | DialogKind::Discard(_)
             | DialogKind::Rename
-            | DialogKind::Dictionary => Vec::new(),
+            | DialogKind::Dictionary
+            | DialogKind::PandocMissing(_)
+            | DialogKind::Exported(_) => Vec::new(),
         };
         self.dialog = Some(Dialog { kind, fields });
     }
@@ -1897,7 +2023,16 @@ impl Editor {
                     self.change_dictionary(dictionary::typed(&field(0)));
                 }
             }
+            DialogKind::PandocMissing(_) if result == ContentDialogResult::Secondary => {
+                self.settings = Some(SettingsCategory::Options);
+            }
             _ if result != ContentDialogResult::Primary => self.focus_page(),
+            DialogKind::PandocMissing(_) => open_url(crate::pandoc::DOWNLOAD_URL),
+            DialogKind::Exported(path) => {
+                if !shell_open(&path.to_string_lossy()) {
+                    self.report(format!("{} could not be opened.", file_name(&path)));
+                }
+            }
             DialogKind::Link => {
                 if !field(0).is_empty() {
                     self.edit(json!({ "name": "link", "href": field(0), "text": field(1) }));
@@ -2138,7 +2273,7 @@ impl Editor {
             return;
         };
         test.step += 1;
-        let (step, output) = (test.step, test.output.clone());
+        let step = test.step;
         crate::log::log!("self-test: step {step}");
         let query = std::env::var("KB_SELF_TEST_QUERY").unwrap_or_default();
         match step {
@@ -2201,9 +2336,28 @@ impl Editor {
                     }
                     self.set_heading_level((level > 0).then_some(level));
                 }
-                let what = if self.mode == Mode::Source { "markdown" } else { "doc" };
-                self.request(Purpose::Save { path: output, then: None }, what);
+                // KB_SELF_TEST_EXPORT: export to this .docx, .html or .pdf file before saving.
+                match std::env::var_os("KB_SELF_TEST_EXPORT").map(PathBuf::from) {
+                    Some(target) => {
+                        let format = match target.extension().and_then(|end| end.to_str()) {
+                            Some("html") => ExportFormat::Html,
+                            Some("pdf") => ExportFormat::Pdf,
+                            _ => ExportFormat::Word,
+                        };
+                        self.export(format, Some(target));
+                    }
+                    None => self.finish_self_test(),
+                }
             }
+        }
+    }
+
+    /// `KB_SELF_TEST`: saves to the test's file, which quits.
+    fn finish_self_test(&mut self) {
+        if let Some(test) = &self.self_test {
+            let path = test.output.clone();
+            let what = if self.mode == Mode::Source { "markdown" } else { "doc" };
+            self.request(Purpose::Save { path, then: None }, what);
         }
     }
 
@@ -3109,6 +3263,22 @@ mod tests {
                 "{percent}%"
             );
         }
+    }
+
+    #[test]
+    fn page_width_off_goes_back_to_the_zoom_before() {
+        for zoom in [0.5, 1.0, 1.37, 3.0] {
+            let (during, fit) = Zoom::PageWidth.apply(zoom, None);
+            assert_eq!((during, fit), (1.0, Some(zoom)));
+            assert_eq!(Zoom::PageWidth.apply(during, fit), (zoom, None));
+        }
+    }
+
+    #[test]
+    fn another_zoom_leaves_page_width() {
+        assert_eq!(Zoom::To(100).apply(1.0, Some(2.0)), (1.0, None));
+        assert_eq!(Zoom::In.apply(1.0, Some(2.0)), (1.1, None));
+        assert_eq!(Zoom::Out.apply(1.0, Some(2.0)), (0.9, None));
     }
 
     #[test]

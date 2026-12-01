@@ -21,8 +21,10 @@
 //   setSource {markdown}          change the Markdown view's text, as one edit to undo
 //   saved · focus
 //   watchUse {on}                 send `used` at the next click or key in the page
+//   menu {id}                     reply menu {id, styles, kind, level}: whether the right-click
+//                                 menu can offer styles, and the style in use
 // To the app
-//   ready · changed · used · respell · idle {outline | source, words} · state {...} · reply {...} · matches {...}
+//   ready · changed · used · respell · idle {outline | source, words} · state {...} · reply {...} · matches {...} · menu {...}
 //   shortcut {name} · wheel {delta} · openUrl {href} · editMedia {pos, attributes} · log {text}
 
 import {
@@ -1455,7 +1457,11 @@ document.addEventListener('selectionchange', () => {
 // The browser's menu can add a word to the Windows dictionary: once it has closed, the page is
 // checked again.
 let menuOpened = false;
-window.addEventListener('contextmenu', () => { menuOpened = true; });
+let menuTarget = null;
+window.addEventListener('contextmenu', (event) => {
+  menuOpened = true;
+  menuTarget = event.target;
+}, true);
 function menuClosed() {
   if (!menuOpened) return;
   menuOpened = false;
@@ -1463,6 +1469,39 @@ function menuClosed() {
 }
 window.addEventListener('mousemove', menuClosed, true);
 window.addEventListener('keydown', menuClosed, true);
+
+/** Whether the app can add the paragraph styles to the menu, and the style of the text there (none
+ * if they differ). Not in code, a text box on a card, or a table, whose cells are plain in Markdown. */
+function menuState() {
+  const unavailable = { styles: false };
+  if (mode !== 'visual' || !editor?.view.dom.contains(menuTarget)
+    || menuTarget.closest('textarea, input')) return unavailable;
+  const { doc, selection } = editor.state;
+  const used = new Map();
+  let barred = false;
+  for (const { $from, $to } of selection.ranges) {
+    for (let depth = $from.depth; depth > 0; depth--) {
+      if ($from.node(depth).type.name === 'table') barred = true;
+    }
+    doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (node.type.name === 'table' || node.type.name === 'codeBlock') barred = true;
+      if (!node.isTextblock) return true;
+      let kind = 'normal';
+      if (node.type.name === 'heading') kind = 'heading';
+      else {
+        const at = doc.resolve(pos);
+        for (let depth = at.depth; depth > 0; depth--) {
+          if (at.node(depth).type.name === 'blockquote') kind = 'quote';
+        }
+      }
+      const level = node.attrs.level || 0;
+      used.set(`${kind}${level}`, { kind, level });
+      return false;
+    });
+  }
+  if (barred || used.size === 0) return unavailable;
+  return { styles: true, ...(used.size === 1 ? [...used.values()][0] : { kind: null }) };
+}
 
 // ---------------------------------------------------------------- keys the app handles
 
@@ -1594,6 +1633,7 @@ host?.addEventListener('message', (event) => {
       break;
     case 'saved': dirty = false; break;
     case 'watchUse': watchUse = message.on; break;
+    case 'menu': post({ type: 'menu', id: message.id, ...menuState() }); break;
     case 'focus':
       if (mode === 'source') source.focus();
       else editor?.commands.focus();

@@ -72,6 +72,8 @@ pub struct Settings {
     pub cursor_space: Option<u8>,
     /// Settings › Options: Normal text's size in the visual editor, in points.
     pub paragraph_size: Option<f32>,
+    /// Settings › Options › Pandoc: where it is, if not where it is usually installed.
+    pub pandoc: Option<String>,
 }
 
 impl Settings {
@@ -110,7 +112,8 @@ impl Settings {
             document_editor,
             unsaved_badge,
             cursor_space,
-            paragraph_size
+            paragraph_size,
+            pandoc
         );
         current
     }
@@ -143,6 +146,7 @@ impl Settings {
                 "unsaved_badge" => settings.unsaved_badge = value == "1",
                 "cursor_space" => settings.cursor_space = value.parse().ok(),
                 "paragraph_size" => settings.paragraph_size = value.parse().ok(),
+                "pandoc" => settings.pandoc = Some(value.to_string()),
                 _ => {}
             }
         }
@@ -172,6 +176,9 @@ impl Settings {
         }
         if let Some(size) = self.paragraph_size {
             text += &format!("paragraph_size={size}\n");
+        }
+        if let Some(path) = &self.pandoc {
+            text += &format!("pandoc={path}\n");
         }
         text
     }
@@ -272,6 +279,7 @@ mod tests {
             unsaved_badge: true,
             cursor_space: Some(25),
             paragraph_size: Some(11.25),
+            pandoc: Some(r"C:\My Tools\pandoc=3\pandoc.exe".into()),
         };
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }

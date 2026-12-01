@@ -3,6 +3,8 @@
 //! The app and the page exchange JSON messages, listed at the top of `web/editor.js`. Until
 //! the page has loaded and said it is ready, messages for it wait here, in order.
 
+use super::ParagraphKind;
+use super::style_menu::StyleMenu;
 use crate::webview::*;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -20,16 +22,20 @@ pub struct Page {
     pub requested: bool,
     ready: bool,
     outbox: Vec<Value>,
+    /// The styles in its right-click menu, if this WebView2 can have them.
+    menu: Option<StyleMenu>,
     _events: Vec<windows_core::EventRevoker>,
 }
 
 impl Page {
     /// Sets the page up once the WebView2 has its core: what it may do, where its files are,
-    /// and where its messages go (`on_message`, with the message as JSON).
+    /// where its messages go (`on_message`, with the message as JSON), and where the styles chosen
+    /// in its menu do (`on_style`).
     pub fn attach(
         &mut self,
         core: CoreWebView2,
         on_message: impl Fn(String) + 'static,
+        on_style: impl Fn(ParagraphKind) + Clone + 'static,
     ) -> Result<()> {
         let settings = core.Settings()?;
         // The browser's own menu stays: it has the spelling suggestions and the clipboard.
@@ -73,6 +79,10 @@ impl Page {
                 super::open_url(&uri);
             }
         })?);
+        match StyleMenu::new(&core, on_style) {
+            Ok(menu) => self.menu = Some(menu),
+            Err(error) => crate::log::log!("the page's menu has no styles: {error:?}"),
+        }
         core.Navigate(START)?;
         self.core = Some(core);
         Ok(())
@@ -83,6 +93,19 @@ impl Page {
         self.ready = true;
         for message in std::mem::take(&mut self.outbox) {
             self.post(message);
+        }
+    }
+
+    /// What the page's WebView2 runs in, for another one.
+    pub fn environment(&self) -> Result<CoreWebView2Environment> {
+        let core = self.core.as_ref().ok_or_else(windows_core::Error::empty)?;
+        core.cast::<ICoreWebView2_2>()?.Environment()
+    }
+
+    /// The page's reply about its right-click menu.
+    pub fn menu_reply(&self, message: &Value) {
+        if let Some(menu) = &self.menu {
+            menu.answer(message);
         }
     }
 
