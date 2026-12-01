@@ -84,9 +84,22 @@ pub fn page_shortcut(name: &str) -> Option<Shortcut> {
     })
 }
 
-/// Hooks the window's root element so `app_shortcut`s are seen before any control handles them.
-pub fn hook_root(object: windows_core::IUnknown, sender: LocalSender<Msg>) -> Result<()> {
-    let element: IUIElement = object.cast()?;
+/// Hooks the top of the window's element tree, so `app_shortcut`s are seen before any control
+/// handles them. `object` is the app's own root element. WinUI's elements above it are included
+/// because they take the focus when an empty part of the window is clicked (the title bar, the
+/// ribbon's background), and keys then go no further down than them. False if `object` is not in
+/// the window yet.
+pub fn hook_root(object: windows_core::IUnknown, sender: LocalSender<Msg>) -> Result<bool> {
+    let mut element: IUIElement = object.cast()?;
+    // Null until the element is in the window.
+    if element.XamlRoot().is_err() {
+        return Ok(false);
+    }
+    while let Ok(parent) = VisualTreeHelper::GetParent(&element.cast::<DependencyObject>()?)
+        .and_then(|parent| parent.cast::<IUIElement>())
+    {
+        element = parent;
+    }
     let revoker = element.PreviewKeyDown(move |_, args| {
         let Some(args) = args.as_ref() else { return };
         let Ok(args) = args.cast::<IKeyRoutedEventArgs>() else {
@@ -99,5 +112,5 @@ pub fn hook_root(object: windows_core::IUnknown, sender: LocalSender<Msg>) -> Re
     })?;
     // The root lives as long as the window, and so does its handler.
     std::mem::forget(revoker);
-    Ok(())
+    Ok(true)
 }

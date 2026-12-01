@@ -631,7 +631,7 @@ pub struct Editor {
     /// Bumped to move focus to the search box once it is on screen.
     focus_search: u64,
     pub(super) root: ElementRef<Grid>,
-    root_hooked: bool,
+    root_hooked: Rc<std::cell::Cell<bool>>,
     /// The commands in the ribbon's "More" menu by label, as last rendered.
     pub(super) overflow_commands: std::cell::RefCell<Vec<(String, Command)>>,
     /// Page zoom, 1.0 for 100%.
@@ -899,7 +899,7 @@ impl Component for Editor {
             yaml_box: ElementRef::new(),
             focus_search: 0,
             root: ElementRef::new(),
-            root_hooked: false,
+            root_hooked: Rc::default(),
             overflow_commands: Default::default(),
             zoom: 1.0,
             page_fit: None,
@@ -960,6 +960,7 @@ impl Component for Editor {
 
 impl Editor {
     fn update_inner(&mut self, message: Msg, context: &ComponentContext<Self>) {
+        self.hook_keys(context);
         self.color_caption_buttons();
         self.find_window();
         self.hook_styles_box();
@@ -1346,21 +1347,8 @@ impl Editor {
         self.remember_choices();
     }
 
-    /// Hooks the window's keys and starts the page, once its WebView2 is on screen.
+    /// Starts the page, once its WebView2 is on screen.
     fn init_page(&mut self, context: &ComponentContext<Self>) {
-        if !self.root_hooked {
-            let sender = context.sender();
-            self.root_hooked = self.root.request_native_object(move |result| {
-                let hooked = result
-                    .map_err(|error| format!("{error:?}"))
-                    .and_then(|object| {
-                        keys::hook_root(object, sender.clone()).map_err(|e| e.to_string())
-                    });
-                if let Err(error) = hooked {
-                    crate::log::log!("window shortcuts are unavailable: {error}");
-                }
-            });
-        }
         if self.page.requested {
             return;
         }
@@ -1781,6 +1769,25 @@ impl Editor {
                 if let Some(placement) = place {
                     settings::restore(window, placement);
                 }
+            }
+        });
+    }
+
+    /// Hooks the window's keys, once its elements are in the window.
+    fn hook_keys(&self, context: &ComponentContext<Self>) {
+        if self.root_hooked.get() {
+            return;
+        }
+        let done = Rc::clone(&self.root_hooked);
+        let sender = context.sender();
+        _ = self.root.request_native_object(move |result| {
+            if done.get() {
+                return;
+            }
+            let Ok(object) = result else { return };
+            match keys::hook_root(object, sender.clone()) {
+                Ok(hooked) => done.set(hooked),
+                Err(error) => crate::log::log!("window shortcuts are unavailable: {error}"),
             }
         });
     }
