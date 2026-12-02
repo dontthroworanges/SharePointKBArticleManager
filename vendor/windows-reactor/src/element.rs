@@ -646,6 +646,8 @@ pub enum MenuItem {
         key: Key,
         label: String,
         enabled: bool,
+        /// Vendored addition: an icon, as XAML path markup for a `PathIcon` (20 pixels).
+        icon: Option<String>,
     },
     Separator {
         key: Key,
@@ -664,6 +666,7 @@ impl MenuItem {
             key: key.into(),
             label: label.into(),
             enabled: true,
+            icon: None,
         }
     }
 
@@ -673,7 +676,17 @@ impl MenuItem {
             key: key.into(),
             label: label.into(),
             enabled: false,
+            icon: None,
         }
+    }
+
+    /// Vendored addition: gives a command item an icon, as XAML path markup for a `PathIcon`
+    /// (drawn for 20 pixels). Separators and submenus are left as they are.
+    pub fn with_icon(mut self, path: impl Into<String>) -> Self {
+        if let Self::Item { icon, .. } = &mut self {
+            *icon = Some(path.into());
+        }
+        self
     }
 
     /// Creates a separator.

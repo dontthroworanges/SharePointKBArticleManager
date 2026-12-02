@@ -88,9 +88,9 @@ impl Editor {
         if format == ExportFormat::Pdf {
             return self.export_pdf(pandoc, markdown, target, context);
         }
-        let body_size = self.options.paragraph_size;
+        let theme = self.themes.active();
         self.exporting = Some(context.spawn_background(move |_| {
-            let result = pandoc::export(&pandoc, format, &markdown, body_size, &target);
+            let result = pandoc::export(&pandoc, format, &markdown, &theme, &target);
             Msg::Exported(target, result)
         }));
     }

@@ -207,6 +207,13 @@ impl Editor {
                     },
                 )),
         ));
+        // The selected tab's underline slides in from the side of the tab selected before it, as
+        // WinUI's ContentThemeTransition moves content in.
+        let slide = if self.tab >= self.tab_from {
+            -UNDERLINE_SLIDE
+        } else {
+            UNDERLINE_SLIDE
+        };
         let tabs = [
             ("File", Tab::File),
             ("Home", Tab::Home),
@@ -225,12 +232,31 @@ impl Editor {
                 } else {
                     band_resources(None, true)
                 })
-                .content(tab_label(label, selected));
-            // Keyed by selection too: a tab that becomes selected gets a fresh button, since a
-            // button keeps the pressed look it had when its colors change under the pointer.
+                .content(tab_label(label));
+            // The underline is drawn over the button, in a holder that stays as the selection
+            // moves, so its transition plays when the line is put in it.
+            let underline = Border::new()
+                .height(UNDERLINE_HEIGHT)
+                .margin(underline_margin())
+                .vertical_alignment(VerticalAlignment::Bottom)
+                .content_transition(slide)
+                .content(if selected {
+                    Border::new()
+                        .corner_radius(CornerRadius::uniform(UNDERLINE_HEIGHT / 2.0))
+                        .background(Brush::Theme(ThemeBrush::Accent))
+                        .into()
+                } else {
+                    View::empty()
+                });
+            let tab_view = Grid::new().keyed_children([
+                // Keyed by selection: a tab that becomes selected gets a fresh button, since a
+                // button keeps the pressed look it had when its colors change under the pointer.
+                (format!("button-{selected}"), View::from(button)),
+                ("underline".to_string(), underline.into()),
+            ]);
             (
-                format!("{label}-{selected}-{}", theme::current().key()),
-                button,
+                format!("{label}-{}", theme::current().key()),
+                tab_view.into(),
                 selected,
             )
         })
@@ -265,7 +291,6 @@ impl Editor {
             .on_click(context.message(Msg::OpenSettings))
             .width(44.0)
             .min_width(0.0)
-            .margin(Thickness::new(0.0, 0.0, 6.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Right)
             .vertical_alignment(VerticalAlignment::Stretch)
             .content(path_icon(icons::SETTINGS, 18.0))
@@ -274,14 +299,103 @@ impl Editor {
             format!("gear-{}", theme::current().key()),
             cell(rest + 1, gear.into(), false),
         ));
+        // Share, right of the gear where Word has it. Its right edge lines up with the close
+        // button's X, not the button (see `share_button`'s margin): its cell has none of the
+        // other cells' padding there.
+        cells.push((
+            format!("share-{}-{}", self.synced, theme::current().key()),
+            Border::new()
+                .grid_column((rest + 2) as i32)
+                .padding(Thickness::new(1.0, 2.0, 0.0, 0.0))
+                .background(palette.band_fill)
+                .content(self.share_button(context))
+                .into(),
+        ));
         let row = Grid::new()
             .columns(
                 std::iter::once(GridLength::Pixel(8.0))
                     .chain(std::iter::repeat_n(GridLength::Auto, rest - 1))
-                    .chain([GridLength::STAR, GridLength::Auto]),
+                    .chain([GridLength::STAR, GridLength::Auto, GridLength::Auto]),
             )
             .keyed_children(cells);
         (title.into(), row.into())
+    }
+
+    /// Share, at the right of the tab row as in Word: OneDrive's Share, Copy Link and Manage
+    /// Access for the open file. Greyed out unless OneDrive syncs the file (see `cloud`).
+    fn share_button(&self, context: &mut ViewContext<Self>) -> View {
+        // With Word's icons for the same commands.
+        let menu: Vec<MenuItem> = cloud::SHARE_MENU
+            .iter()
+            .map(|&(key, label, action)| {
+                MenuItem::item(key, label).with_icon(match action {
+                    cloud::Action::CopyLink => icons::LINK,
+                    cloud::Action::ManageAccess => icons::SETTINGS,
+                    _ => icons::SHARE,
+                })
+            })
+            .collect();
+        let tip = "Share this file with others from OneDrive or SharePoint";
+        // Filled with the accent color, as Word's Share button is; while greyed out, a subtle
+        // grey (the band's hover color, which suits light and dark), so it still reads as a button.
+        let resources = if self.synced {
+            let accent = theme::current().accent_button();
+            ResourceOverrides::new()
+                .set("ButtonBackground", accent.fill)
+                .set("ButtonBackgroundPointerOver", accent.hover)
+                .set("ButtonBackgroundPressed", accent.pressed)
+                // No border: one in the fill's own color is drawn over the fill's edge, and the
+                // two smoothed edges together look jagged at the rounded corners.
+                .set("ButtonBorderBrush", Color::transparent())
+                .set("ButtonBorderBrushPointerOver", Color::transparent())
+                .set("ButtonBorderBrushPressed", Color::transparent())
+                .set("ButtonForeground", accent.text)
+                .set("ButtonForegroundPointerOver", accent.text)
+                .set("ButtonForegroundPressed", accent.text)
+        } else {
+            band_resources(None, true)
+                .set("ButtonBackgroundDisabled", theme::current().band_hover)
+                .set("ButtonBorderBrushDisabled", Color::transparent())
+        };
+        // WinUI's DropDownButton, which draws its own chevron and opens the menu below it.
+        let button = DropDownButton::new()
+            .resource_overrides(resources)
+            .is_enabled(self.synced)
+            .min_width(0.0)
+            // A little in from the top and bottom, so the fill does not touch the ribbon.
+            // On the right, as far in as the right side of the close button's X (18 pixels
+            // from the window's edge: the X is 10 wide, in the middle of a 46-pixel button).
+            .margin(Thickness::new(2.0, 2.0, 18.0, 3.0))
+            .vertical_alignment(VerticalAlignment::Stretch)
+            // Reactor crashes on a tooltip around a view with a menu, so the content carries it.
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    // The size of the single-line ribbon's buttons (see `menu_button`).
+                    .spacing(8.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children((
+                        path_icon(icons::SHARE, 20.0),
+                        TextBlock::new()
+                            .text("Share")
+                            .vertical_alignment(VerticalAlignment::Center),
+                    ))
+                    .tooltip(tip),
+            )
+            .menu(Menu::new(menu, context.callback(Msg::ShareMenu)));
+        // A greyed-out control gets no pointer events, so shows no tooltip. While the button is
+        // greyed out, a clear cover over it carries the tooltip that says why. (The cover holds
+        // no menu, so it may come and go; a tooltip around the button itself crashes Reactor.)
+        let cover = if self.synced {
+            View::empty()
+        } else {
+            Border::new()
+                .background(Color::transparent())
+                .margin(Thickness::new(2.0, 2.0, 18.0, 3.0))
+                .tooltip(SHARE_UNAVAILABLE)
+        };
+        // In a container of its own, so it is replaced whole, with its menu.
+        Grid::new().children((button, cover))
     }
 
     fn ribbon(&self, context: &mut ViewContext<Self>) -> View {
@@ -491,6 +605,18 @@ impl Editor {
                     .text("This page has changes that are not saved.")
                     .into(),
             ),
+            DialogKind::DeleteTheme(name) => (
+                "Delete theme?",
+                "Delete",
+                TextBlock::new()
+                    .text(format!(
+                        "{name} will be deleted, and the page goes back to the SharePoint \
+                         (Default) theme. To keep a copy, cancel and choose Export first."
+                    ))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .width(420.0)
+                    .into(),
+            ),
         };
         let mut view = ContentDialog::new()
             .is_open(true)
@@ -541,8 +667,9 @@ impl Editor {
             )
     }
 
-    /// Word's view buttons beside the zoom: Page Width, then the visual page or the Markdown
-    /// source, with what is on highlighted.
+    /// Word's view buttons beside the zoom: Switch Background (as on the View tab) and Page
+    /// Width, then the visual page or the Markdown source, with what is on highlighted (but not
+    /// Switch Background).
     fn view_switch(&self, context: &mut ViewContext<Self>) -> View {
         let button = |context: &mut ViewContext<Self>,
                       selected: bool,
@@ -569,6 +696,14 @@ impl Editor {
             )
         };
         let buttons = vec![
+            // Never highlighted here: the page itself shows which background is on.
+            button(
+                context,
+                false,
+                icons::DARK_THEME,
+                SWITCH_BACKGROUND_TIP,
+                Command::SwitchBackground,
+            ),
             button(
                 context,
                 self.page_fit.is_some(),
@@ -1794,21 +1929,30 @@ fn heading_abbreviation(level: u8) -> String {
     format!("H{level}")
 }
 
-/// A title band tab's name, at the button's default (WinUI) size, with an accent underline
-/// under the selected tab (the others keep a clear one, so labels line up).
-fn tab_label(text: &str, selected: bool) -> View {
+/// The Share button's tooltip while it is greyed out.
+const SHARE_UNAVAILABLE: &str = "Share is only available for files stored in SharePoint or \
+                                 OneDrive. Save this file in a folder that OneDrive syncs to share \
+                                 it.";
+
+/// The selected tab's accent underline: its height.
+const UNDERLINE_HEIGHT: f64 = 3.0;
+/// How far the underline slides in from the side (see `ContentThemeTransition`).
+const UNDERLINE_SLIDE: f64 = 24.0;
+
+/// Where the underline sits over its tab's button: under the label, inside the button's
+/// padding (11 at the sides, 6 below) and its 1-pixel border.
+fn underline_margin() -> Thickness {
+    Thickness::new(12.0, 0.0, 12.0, 7.0)
+}
+
+/// A title band tab's name, at the button's default (WinUI) size, with room under it for the
+/// underline, which is drawn over the button so it can slide between tabs.
+fn tab_label(text: &str) -> View {
     StackPanel::new()
         .spacing(3.0)
         .children((
             TextBlock::new().text(text),
-            Border::new()
-                .height(3.0)
-                .corner_radius(CornerRadius::uniform(1.5))
-                .background(if selected {
-                    Brush::Theme(ThemeBrush::Accent)
-                } else {
-                    Brush::from(Color::transparent())
-                }),
+            Border::new().height(UNDERLINE_HEIGHT),
         ))
 }
 

@@ -6,6 +6,7 @@
 use super::*;
 use crate::app::export::PandocState;
 use crate::pandoc::Missing;
+use crate::themes::{self, Theme};
 
 /// The width of the categories pane.
 const PANE_LENGTH: f64 = 280.0;
@@ -34,6 +35,7 @@ impl Editor {
             let icon = match item {
                 SettingsCategory::Options => icons::OPTIONS,
                 SettingsCategory::Properties => icons::PROPERTIES,
+                SettingsCategory::Themes => icons::THEMES,
                 SettingsCategory::About => icons::INFO,
             };
             // Room for the line between the document's category and the app's.
@@ -57,6 +59,7 @@ impl Editor {
         let page = match category {
             SettingsCategory::Options => self.options_page(context),
             SettingsCategory::Properties => self.properties_page(context),
+            SettingsCategory::Themes => self.themes_page(context),
             SettingsCategory::About => about_page(self.window_width),
         };
         let categories = NavigationView::new()
@@ -94,9 +97,6 @@ impl Editor {
         let space = CURSOR_SPACES
             .iter()
             .position(|&(_, space)| space == self.options.cursor_space);
-        let paragraph_size = PARAGRAPH_SIZES
-            .iter()
-            .position(|&(_, size)| size == self.options.paragraph_size);
         category_page(
             self.window_width,
             "Options",
@@ -141,20 +141,6 @@ impl Editor {
                     "Adds each heading's style after its name, such as (H2), so new content \
                      can be styled to match what is already there.",
                     toggle(self.options.heading_styles, context.callback(Msg::HeadingStyles)),
-                ),
-                section("Visual editor"),
-                card(
-                    "Paragraph font size",
-                    "The size of normal text, lists and quotes on the page, so it can match \
-                     how your SharePoint site shows them. It changes only how the page looks \
-                     here, not the Markdown that is saved.",
-                    ComboBox::new()
-                        .items_source(PARAGRAPH_SIZES.iter().map(|&(name, _)| name))
-                        .selected_index(paragraph_size)
-                        .on_selection_changed(context.callback(Msg::ParagraphSize))
-                        .width(220.0)
-                        .horizontal_alignment(HorizontalAlignment::Right)
-                        .into(),
                 ),
                 section("Typing"),
                 card(
@@ -235,6 +221,245 @@ impl Editor {
     }
 }
 
+/// The width of the Theme Manager's controls.
+const THEME_CONTROL_WIDTH: f64 = 260.0;
+
+impl Editor {
+    /// Settings › Theme Manager: the theme in use, the themes to choose from and what can be
+    /// done with them, then a section for each style the theme has.
+    fn themes_page(&self, context: &mut ViewContext<Self>) -> View {
+        let all = self.themes.all();
+        let active = self.themes.active();
+        let built_in = active.is_built_in();
+        let names = all.iter().map(Theme::display_name);
+        let chooser = ComboBox::new()
+            .items_source(names)
+            .selected_index(Some(self.themes.active_index()))
+            .on_selection_changed(context.callback(Msg::TextTheme))
+            .width(THEME_CONTROL_WIDTH)
+            .into();
+        let button = |label: &str, message: Msg, enabled: bool| {
+            Button::new()
+                .is_enabled(enabled)
+                .on_click(context.message(message))
+                .content(TextBlock::new().text(label))
+        };
+        let buttons = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .children((
+                button("New theme", Msg::NewTextTheme, true),
+                button("Import…", Msg::ImportTextTheme, true),
+                button("Export…", Msg::ExportTextTheme, true),
+                button("Delete", Msg::DeleteTextTheme, !built_in),
+            ));
+        let mut rows = vec![
+            // Where themes apply, right under the title, as it is easy to miss below.
+            InfoBar::new()
+                .severity(InfoBarSeverity::Informational)
+                .message(
+                    "Themes are only applied to Visual Editor (with light page background) and \
+                     Word, PDF, and HTML exports",
+                )
+                .is_open(true)
+                .is_closable(false)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                .into(),
+            TextBlock::new()
+                .text(
+                    "Match your organization's branding: choose the font, color, weight and \
+                     size of headings and paragraphs. The theme in use styles the \
+                     visual editor and every export (Word, PDF and web page). The Markdown \
+                     that is saved does not change, and SharePoint shows the article in its \
+                     site's own theme.",
+                )
+                .foreground(MUTED)
+                .text_wrapping(TextWrapping::Wrap)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 4.0))
+                .into(),
+            section("Theme"),
+            card(
+                "Theme in use",
+                if built_in {
+                    "SharePoint (Default) is the look of a SharePoint modern page, and can't be \
+                     changed. Choose New theme to make a copy you can change."
+                } else {
+                    "Changes are saved as you make them, and show on the page straight away."
+                },
+                chooser,
+            ),
+        ];
+        if !built_in {
+            let description = self
+                .theme_name_problem()
+                .unwrap_or("The name the theme is listed and exported under.");
+            rows.push(card(
+                "Name",
+                description,
+                TextBox::new()
+                    .text(self.theme_name.clone())
+                    .placeholder_text("Theme name")
+                    .on_text_changed(context.callback(Msg::TextThemeName))
+                    .width(THEME_CONTROL_WIDTH)
+                    .into(),
+            ));
+        }
+        rows.push(card(
+            "Themes",
+            "Share a theme with your team as a JSON file, or use one they share. New theme \
+             starts from a copy of the theme in use.",
+            buttons,
+        ));
+        rows.push(section("Styles"));
+        // Keyed by theme, so that choosing another theme gives each style new controls rather
+        // than handing it those of the last, with what they were about to report.
+        let theme_key = active
+            .name
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        let styles = themes::PARTS.iter().enumerate().map(|(index, _)| {
+            (
+                theme_key.wrapping_add(index as u64),
+                self.theme_style(&active, index, context),
+            )
+        });
+        rows.push(StackPanel::new().spacing(4.0).keyed_children(styles.collect::<Vec<_>>()));
+        category_page(self.window_width, "Theme Manager", rows)
+    }
+
+    /// One style of the theme: its name and look as a header, and its controls under it.
+    fn theme_style(&self, theme: &Theme, index: usize, context: &mut ViewContext<Self>) -> View {
+        let (_, label, _) = themes::PARTS[index];
+        let style = &theme.styles[index];
+        let editable = !theme.is_built_in();
+        let swatch = Border::new()
+            .background(Color::rgb(style.color[0], style.color[1], style.color[2]))
+            // Seen around a dark color in the dark theme, and a light one in the light.
+            .border_brush(MUTED)
+            .border_thickness(Thickness::uniform(1.0))
+            .corner_radius(CornerRadius::uniform(4.0))
+            .width(20.0)
+            .height(20.0)
+            .vertical_alignment(VerticalAlignment::Center);
+        let summary = format!(
+            "{}, {} px, {}, {}",
+            style.font,
+            style.size,
+            style.weight_name(),
+            style.color_text()
+        );
+        let header = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(12.0)
+            .margin(Thickness::xy(0.0, 10.0))
+            .children((
+                swatch,
+                StackPanel::new()
+                    .spacing(2.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children((
+                        TextBlock::new()
+                            .text(label)
+                            .font_weight(FontWeight::new(style.weight)),
+                        TextBlock::new()
+                            .text(summary)
+                            .font_size(12.0)
+                            .foreground(MUTED),
+                    )),
+            ));
+        let content: View = if self.theme_style_open == Some(index) {
+            self.theme_style_controls(style, index, editable, context)
+        } else {
+            // Built when open only: the font list and color picker are large.
+            View::empty()
+        };
+        Expander::new()
+            .is_expanded(self.theme_style_open == Some(index))
+            .on_is_expanded_changed(context.callback(move |open| Msg::ThemeStyleOpen(index, open)))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .slots([
+                SlotView::new(ExpanderSlot::Header, header),
+                SlotView::new(ExpanderSlot::Content, content),
+            ])
+    }
+
+    fn theme_style_controls(
+        &self,
+        style: &themes::TextStyle,
+        index: usize,
+        editable: bool,
+        context: &mut ViewContext<Self>,
+    ) -> View {
+        let (fonts, font) = self.font_choices(&style.font);
+        let weight = themes::WEIGHTS.iter().position(|&(w, _)| w == style.weight);
+        let row = |label: &str, control: View| -> View {
+            Grid::new()
+                .columns([GridLength::Pixel(120.0), GridLength::STAR])
+                .column_spacing(16.0)
+                .children((
+                    TextBlock::new()
+                        .text(label)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .grid_column(0),
+                    Border::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .grid_column(1)
+                        .content(control),
+                ))
+        };
+        let font = ComboBox::new()
+            .items_source(fonts)
+            .selected_index(font)
+            .is_enabled(editable)
+            .on_selection_changed(context.callback(move |font| Msg::ThemeFont(index, font)))
+            .width(THEME_CONTROL_WIDTH)
+            .into();
+        let weight = ComboBox::new()
+            .items_source(themes::WEIGHTS.iter().map(|(w, name)| format!("{name} ({w})")))
+            .selected_index(weight)
+            .is_enabled(editable)
+            .on_selection_changed(context.callback(move |weight| Msg::ThemeWeight(index, weight)))
+            .width(THEME_CONTROL_WIDTH)
+            .into();
+        let size = NumberBox::new()
+            .minimum(f64::from(themes::MIN_SIZE))
+            .maximum(f64::from(themes::MAX_SIZE))
+            .value(f64::from(style.size))
+            .is_enabled(editable)
+            .on_value_changed(context.callback(move |size| Msg::ThemeSize(index, size)))
+            .width(THEME_CONTROL_WIDTH)
+            .into();
+        let color = ColorPicker::new()
+            .color(Color::rgb(style.color[0], style.color[1], style.color[2]))
+            .is_alpha_enabled(false)
+            .is_hex_input_visible(true)
+            .is_color_slider_visible(true)
+            .is_color_channel_text_input_visible(false)
+            .is_enabled(editable)
+            .on_color_changed(context.callback(move |color| Msg::ThemeColor(index, color)))
+            .into();
+        let reset = Button::new()
+            .is_enabled(editable)
+            .on_click(context.message(Msg::ResetThemeStyle(index)))
+            .content(TextBlock::new().text("Reset to SharePoint"));
+        // The Expander centers what is in it, at the width it asks for: as wide as the card
+        // inside its padding (16px each side) and border, so the controls start at the left.
+        const EXPANDER_INSET: f64 = 2.0 * 16.0 + 2.0;
+        StackPanel::new()
+            .spacing(12.0)
+            .width((page_width(self.window_width) - EXPANDER_INSET).max(0.0))
+            .children((
+                row("Font", font),
+                row("Weight", weight),
+                row("Size (px)", size),
+                row("Color", color),
+                row("", reset),
+            ))
+    }
+}
+
 /// Settings › About: what was the About box. Help › About opens it.
 fn about_page(window_width: f64) -> View {
     category_page(
@@ -298,8 +523,7 @@ fn app_card() -> View {
 /// element that has a maximum width off center, by an amount that depends on what is in it, so
 /// each category would be in a different place.
 pub(super) fn category_page(window_width: f64, title: &str, children: Vec<View>) -> View {
-    let room = window_width - PANE_LENGTH - 2.0 * PAGE_MARGIN;
-    let width = room.clamp(PAGE_MIN_WIDTH, PAGE_MAX_WIDTH);
+    let width = page_width(window_width);
     let header = TextBlock::new()
         .text(title)
         .font_size(28.0)
@@ -320,6 +544,12 @@ pub(super) fn category_page(window_width: f64, title: &str, children: Vec<View>)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .keyed_children(rows),
         )
+}
+
+/// The width of a category's column of cards.
+fn page_width(window_width: f64) -> f64 {
+    let room = window_width - PANE_LENGTH - 2.0 * PAGE_MARGIN;
+    room.clamp(PAGE_MIN_WIDTH, PAGE_MAX_WIDTH)
 }
 
 /// A heading over a group of cards.

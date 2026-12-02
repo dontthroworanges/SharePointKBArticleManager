@@ -5707,6 +5707,19 @@ impl IBorder {
             .ok()
         }
     }
+    /// Vendored addition: a TransitionCollection (made with XamlReader), or none.
+    pub(crate) fn SetChildTransitions(
+        &self,
+        value: Option<&windows_core::IInspectable>,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetChildTransitions)(
+                windows_core::Interface::as_raw(self),
+                value.map_or(core::ptr::null_mut(), windows_core::Interface::as_raw),
+            )
+            .ok()
+        }
+    }
 }
 #[repr(C)]
 pub struct IBorder_Vtbl {
@@ -5734,6 +5747,12 @@ pub struct IBorder_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, Thickness) -> windows_core::HRESULT,
     Child: usize,
     pub SetChild: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    // Vendored addition, in the order of Microsoft.UI.Xaml.winmd: the child's theme transitions.
+    ChildTransitions: usize,
+    pub SetChildTransitions: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
@@ -11417,6 +11436,19 @@ impl windows_core::RuntimeType for IMenuFlyoutItem {
         windows_core::imp::ConstBuffer::for_interface::<Self>();
 }
 impl IMenuFlyoutItem {
+    /// Vendored addition: the item's icon.
+    pub(crate) fn SetIcon<P0>(&self, value: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<IconElement>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetIcon)(
+                windows_core::Interface::as_raw(self),
+                value.param().abi(),
+            )
+            .ok()
+        }
+    }
     pub(crate) fn SetText(&self, value: &str) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).SetText)(
@@ -11467,7 +11499,11 @@ pub struct IMenuFlyoutItem_Vtbl {
     CommandParameter: usize,
     SetCommandParameter: usize,
     Icon: usize,
-    SetIcon: usize,
+    // Vendored addition: callable, for menu item icons.
+    pub SetIcon: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     KeyboardAcceleratorTextOverride: usize,
     SetKeyboardAcceleratorTextOverride: usize,
     TemplateSettings: usize,

@@ -9,6 +9,8 @@ use super::*;
 
 /// The height of a Classic ribbon group above its name: two rows of small buttons.
 const CLASSIC_HEIGHT: f64 = 72.0;
+/// The width of Home › Styles' box of text themes.
+const THEME_BOX_WIDTH: f64 = 190.0;
 /// The chevron that switches the layout, with its margin.
 pub(super) const CHEVRON_WIDTH: f64 = 48.0;
 
@@ -243,6 +245,30 @@ impl Editor {
                 Shape::Large,
                 vec![Control::Button(export)],
             ),
+            // OneDrive's own commands, for a file it syncs from OneDrive or SharePoint.
+            Group::new(
+                "Online",
+                Shape::Large,
+                tools([
+                    Tool::new(
+                        Icon::Path(icons::VIEW_ONLINE),
+                        "View Online",
+                        "Open the file in OneDrive or SharePoint in your browser",
+                        Command::Cloud(cloud::Action::ViewOnline),
+                    )
+                    .enabled(self.synced)
+                    .labeled(),
+                    Tool::new(
+                        Icon::Path(icons::VERSION_HISTORY),
+                        "Version History",
+                        "See and restore earlier versions of the file kept by OneDrive or \
+                         SharePoint",
+                        Command::Cloud(cloud::Action::VersionHistory),
+                    )
+                    .enabled(self.synced)
+                    .labeled(),
+                ]),
+            ),
             Group::new(
                 "Properties",
                 Shape::Large,
@@ -406,6 +432,40 @@ impl Editor {
                     .collect(),
             }],
         );
+        // The text themes (Settings › Theme Manager), to switch between quickly.
+        let themes = self.themes.all();
+        let active_theme = self.themes.active_index();
+        let theme_box = Item::new(
+            ComboBox::new()
+                .items_source(themes.iter().map(|theme| theme.display_name()))
+                .selected_index(Some(active_theme))
+                .on_selection_changed(context.callback(Msg::TextTheme))
+                .width(THEME_BOX_WIDTH)
+                .vertical_alignment(VerticalAlignment::Center)
+                .tooltip("Text theme: the fonts, colors and sizes of headings and paragraphs"),
+            THEME_BOX_WIDTH,
+            vec![Entry::Submenu {
+                label: "Text theme".to_string(),
+                entries: themes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, theme)| {
+                        Entry::command(
+                            &theme.display_name(),
+                            Command::TextTheme(index),
+                            true,
+                            index == active_theme,
+                        )
+                    })
+                    .collect(),
+            }],
+        );
+        let theme_manager = Tool::new(
+            Icon::Path(icons::THEMES),
+            "Theme Manager",
+            "Theme Manager: make, change, import and export text themes",
+            Command::ThemeManager,
+        );
         let inline = |icon, label, tip, active, command| {
             Tool::new(icon, label, tip, Command::Inline(command))
                 .active(active)
@@ -432,7 +492,16 @@ impl Editor {
                     .enabled(on),
                 ]),
             ),
-            Group::new("Styles", Shape::Large, vec![Control::Custom(styles)]),
+            Group::new(
+                "Theme",
+                Shape::Large,
+                vec![Control::Tool(theme_manager), Control::Custom(theme_box)],
+            ),
+            Group::new(
+                "Styles",
+                Shape::Large,
+                vec![Control::Custom(styles)],
+            ),
             Group::new(
                 "Font",
                 Shape::Rows,
@@ -823,8 +892,7 @@ impl Editor {
                         Tool::new(
                             Icon::Path(icons::DARK_THEME),
                             "Switch Background",
-                            "Switch Background: show the page dark, or white again. The saved \
-                             page is not changed",
+                            SWITCH_BACKGROUND_TIP,
                             Command::SwitchBackground,
                         )
                         .active(self.dark_page),
@@ -871,13 +939,16 @@ fn single_line(context: &mut ViewContext<Editor>, groups: Vec<Group>) -> Vec<Ite
         if index > 0 {
             items.push(separator());
         }
+        let mut after_box = false;
         for (index, control) in group.controls.into_iter().enumerate() {
-            items.push(match control {
+            let gap = index > 0 && (after_box || matches!(control, Control::Custom(_)));
+            after_box = matches!(control, Control::Custom(_));
+            let item = match control {
                 Control::Tool(tool) if tool.labeled => inline_tool(context, tool),
                 Control::Tool(tool) => icon_tool(context, tool, 34.0),
-                Control::Custom(item) if index > 0 => after_button(item),
                 Control::Custom(item) | Control::Button(item) => item,
-            });
+            };
+            items.push(if gap { gap_before(item) } else { item });
         }
     }
     items
@@ -901,12 +972,15 @@ fn classic_group(context: &mut ViewContext<Editor>, group: Group) -> Item {
     let mut width = 0.0;
     match group.shape {
         Shape::Large => {
+            let mut after_box = false;
             for (index, control) in group.controls.into_iter().enumerate() {
+                let gap = index > 0 && (after_box || matches!(control, Control::Custom(_)));
+                after_box = matches!(control, Control::Custom(_));
                 let item = match control {
                     Control::Tool(tool) => large_tool(context, tool),
-                    Control::Custom(item) if index > 0 => after_button(item),
                     Control::Custom(item) | Control::Button(item) => item,
                 };
+                let item = if gap { gap_before(item) } else { item };
                 width += item.width + ITEM_SPACING;
                 menu.extend(item.menu);
                 views.push(item.view);
@@ -1096,9 +1170,10 @@ fn large_label_lines(label: &str) -> Vec<&str> {
 /// the group's own padding, so the gaps either side of a highlighted button match.
 const CUSTOM_GAP: f64 = 8.0;
 
-/// A box that follows a button in its group, with room before it, so a highlighted button
-/// does not touch it: as much room as the group's edge leaves on the button's other side.
-fn after_button(item: Item) -> Item {
+/// A control beside a box in its group, with room before it, so a highlighted button does not
+/// touch the box: as much room as the group's edge leaves on the button's other side. Every gap
+/// next to a box gets it, whichever side of the box the button is on.
+fn gap_before(item: Item) -> Item {
     Item {
         view: Border::new()
             .padding(Thickness::new(CUSTOM_GAP, 0.0, 0.0, 0.0))

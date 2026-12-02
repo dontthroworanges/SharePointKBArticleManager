@@ -49,9 +49,9 @@ impl Editor {
         target: PathBuf,
         context: &ComponentContext<Self>,
     ) {
-        let body_size = self.options.paragraph_size;
+        let theme = self.themes.active();
         self.exporting = Some(context.spawn_background(move |_| {
-            let prepared = pandoc::print_html(&pandoc, &markdown, body_size, &target)
+            let prepared = pandoc::print_html(&pandoc, &markdown, &theme, &target)
                 .map(|(folder, notes)| (Arc::new(folder), notes));
             Msg::PdfPrepared(target, prepared)
         }));

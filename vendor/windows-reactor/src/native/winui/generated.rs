@@ -1105,6 +1105,25 @@ pub fn set_property(
                 .SetScaleTransition(&transition)
                 .map_err(native_error)
         }
+        // Vendored addition: ChildTransitions with a ContentThemeTransition.
+        (
+            Handle::Border(control),
+            PropertyId::BorderContentTransition,
+            PropertyValue::F64(offset),
+        ) => {
+            let xaml = format!(
+                "<TransitionCollection \
+                 xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\">\
+                 <ContentThemeTransition HorizontalOffset=\"{offset}\" VerticalOffset=\"0\"/>\
+                 </TransitionCollection>"
+            );
+            let transitions = XamlReader::Load(&xaml).map_err(native_error)?;
+            control
+                .cast::<IBorder>()
+                .map_err(native_error)?
+                .SetChildTransitions(Some(&transitions))
+                .map_err(native_error)
+        }
         (Handle::Border(_), PropertyId::BorderCapturePointerOnPress, PropertyValue::Bool(_)) => {
             Err(RuntimeError::UnsupportedKind)
         }
@@ -3054,6 +3073,11 @@ pub fn clear_property(handle: &Handle, property: PropertyId) -> Result<(), Runti
             .cast::<IUIElement>()
             .map_err(native_error)?
             .SetScaleTransition(None::<&Vector3Transition>)
+            .map_err(native_error),
+        (Handle::Border(control), PropertyId::BorderContentTransition) => control
+            .cast::<IBorder>()
+            .map_err(native_error)?
+            .SetChildTransitions(None)
             .map_err(native_error),
         (Handle::Border(_), PropertyId::BorderCapturePointerOnPress) => {
             Err(RuntimeError::UnsupportedKind)

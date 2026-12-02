@@ -5,6 +5,7 @@
 //! panes, and talks to the page in messages: it sends commands and documents, and the page
 //! reports edits, the selection's formatting, headings and search results.
 
+mod cloud;
 mod default_app;
 mod dictionary;
 mod export;
@@ -19,6 +20,7 @@ mod settings;
 mod spelling;
 mod style_menu;
 mod styles_box;
+mod text_themes;
 mod theme;
 mod view;
 
@@ -55,7 +57,8 @@ pub const RIBBON_LAYOUTS: [(&str, RibbonLayout); 2] = [
 /// How long the "Saved" tag shows after a save.
 const SAVED_TAG_TIME: std::time::Duration = std::time::Duration::from_secs(2);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The ribbon's tabs, in their order left to right.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub enum Tab {
     /// New, open and save, as a ribbon tab.
     File,
@@ -165,6 +168,9 @@ pub enum Command {
     Export(ExportFormat),
     /// File › Rename: rename the open file where it is.
     Rename,
+    /// Share, and File › View Online and Version History: OneDrive's own commands for a file it
+    /// syncs (see `cloud`).
+    Cloud(cloud::Action),
     /// Help › About: Settings › About (the version, what the app is, where it lives).
     About,
     /// Open a web page in the default browser.
@@ -190,6 +196,10 @@ pub enum Command {
     Theme(theme::ThemeChoice),
     /// View › Switch Background: a dark page, or white again.
     SwitchBackground,
+    /// Home › Styles: use a text theme, by index in `themes::Library::all`.
+    TextTheme(usize),
+    /// Home › Styles › Theme Manager: Settings › Theme Manager.
+    ThemeManager,
     /// Open the Document Editor on one of its tools, or close it if that tool is showing.
     Explorer(ExplorerTab),
     Mode(Mode),
@@ -230,6 +240,8 @@ pub enum DialogKind {
     PandocMissing(Option<String>),
     /// The page was exported to this file; the fields are what to know about it.
     Exported(PathBuf),
+    /// Settings › Theme Manager › Delete: the theme of this name, after asking.
+    DeleteTheme(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -238,6 +250,8 @@ pub enum Pending {
     /// Open this file (File › Open recent).
     OpenFile(PathBuf),
     Close,
+    /// Run one of OneDrive's commands on the file, once it is saved.
+    Cloud(cloud::Action),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -291,6 +305,10 @@ pub enum Msg {
     OpenRecent(String),
     /// A choice in File › Export As, by label.
     Export(String),
+    /// A choice in the Share button's menu, by label (see `cloud::SHARE_MENU`).
+    ShareMenu(String),
+    /// OneDrive's command ran, or why it could not.
+    CloudDone(cloud::Action, Result<(), String>),
     /// A choice in View › Theme.
     ThemeChosen(Option<usize>),
     /// The status bar zoom slider moved (its position, 0 to 100).
@@ -347,8 +365,24 @@ pub enum Msg {
     HideSavedTag,
     /// Settings › Options › Space below the cursor, by index in `CURSOR_SPACES`.
     CursorSpace(Option<usize>),
-    /// Settings › Options › Paragraph font size, by index in `PARAGRAPH_SIZES`.
-    ParagraphSize(Option<usize>),
+    /// Settings › Theme Manager: use a theme (by index in `Library::all`); copy the one in use
+    /// into a new theme; rename it; ask to delete it, which `DialogKind::DeleteTheme` confirms;
+    /// import a theme file; export the theme in use to one.
+    TextTheme(Option<usize>),
+    NewTextTheme,
+    TextThemeName(String),
+    DeleteTextTheme,
+    ImportTextTheme,
+    ExportTextTheme,
+    /// A style of the theme in use (by index in `themes::PARTS`): show or hide its controls,
+    /// and change its font (by index in the list of fonts), weight (by index in
+    /// `themes::WEIGHTS`), size in pixels or color; or make it SharePoint's again.
+    ThemeStyleOpen(usize, bool),
+    ThemeFont(usize, Option<usize>),
+    ThemeWeight(usize, Option<usize>),
+    ThemeSize(usize, Option<f64>),
+    ThemeColor(usize, Color),
+    ResetThemeStyle(usize),
     /// Settings › Options › Default app for Markdown files: choose it in Windows Settings.
     ChooseDefaultApp,
     /// The pointer came to the Settings page, perhaps back from Windows Settings.
@@ -453,13 +487,16 @@ pub enum SettingsCategory {
     /// The open document's properties; the rest is about the app.
     Properties,
     Options,
+    /// The text themes: fonts, colors, weights and sizes of headings and paragraphs.
+    Themes,
     About,
 }
 
 /// Settings' categories: tag, name and category.
-pub const SETTINGS_CATEGORIES: [(&str, &str, SettingsCategory); 3] = [
+pub const SETTINGS_CATEGORIES: [(&str, &str, SettingsCategory); 4] = [
     ("properties", "Document Properties", SettingsCategory::Properties),
     ("options", "Options", SettingsCategory::Options),
+    ("themes", "Theme Manager", SettingsCategory::Themes),
     ("about", "About", SettingsCategory::About),
 ];
 
@@ -474,17 +511,7 @@ pub struct Options {
     pub unsaved_badge: bool,
     /// Blank page kept below the caret while typing, in percent of the window's height.
     pub cursor_space: u8,
-    /// Normal text's size in the visual editor, in points.
-    pub paragraph_size: f32,
 }
-
-/// Normal text's size in points when Settings › Options › Paragraph font size is not set:
-/// 14px (10.5pt), as SharePoint shows it.
-pub const DEFAULT_PARAGRAPH_SIZE: f32 = 10.5;
-
-/// The choices for Settings › Options › Paragraph font size: label and size in points. Shown in
-/// pixels only, as web pages measure text (a pixel is 3/4 of a point).
-pub const PARAGRAPH_SIZES: [(&str, f32); 3] = [("14 px", 10.5), ("16 px", 12.0), ("18 px", 13.5)];
 
 /// The choices for Settings › Options › Space below the cursor: label and percent of the window.
 pub const CURSOR_SPACES: [(&str, u8); 4] = [
@@ -532,6 +559,13 @@ pub struct Editor {
     pub(super) exporting: Option<ComponentTask>,
     /// The PDF it is making.
     printing: Option<pdf::Printing>,
+    /// Settings › Theme Manager: the text themes and the one in use; as last saved; the name
+    /// being typed for the theme in use (kept even while it cannot be used); and the style
+    /// whose controls are open.
+    pub(super) themes: crate::themes::Library,
+    themes_saved: std::cell::RefCell<crate::themes::Library>,
+    pub(super) theme_name: String,
+    pub(super) theme_style_open: Option<usize>,
     properties: Properties,
     /// The WebView2 the page runs in, and the channel to it.
     pub(super) web: ElementRef<WebView2>,
@@ -549,6 +583,8 @@ pub struct Editor {
     /// only if the Markdown no longer matches it.
     source_snapshot: Option<String>,
     tab: Tab,
+    /// The tab selected before this one, so its underline slides in from that side.
+    tab_from: Tab,
     dirty: bool,
     /// The page was saved by the message being handled: show the "Saved" tag.
     just_saved: bool,
@@ -556,6 +592,11 @@ pub struct Editor {
     saved_tag: Option<ComponentTask>,
     /// What Windows knows about the open file, for the Document Properties page.
     file_info: Option<file_info::FileInfo>,
+    /// OneDrive syncs the open file, from SharePoint or OneDrive: Share and its kin can be used.
+    pub(super) synced: bool,
+    /// OneDrive's command to start once the message is handled, and the one under way.
+    cloud_request: Option<cloud::Action>,
+    cloud_task: Option<ComponentTask>,
     dialog: Option<Dialog>,
     /// The picture or video being edited in the dialog, with all its attributes.
     pending_media: Option<Media>,
@@ -720,6 +761,9 @@ pub const ZOOM_PRESETS: [u16; 8] = [50, 75, 100, 125, 150, 200, 300, 500];
 /// The View tab's Page Width button, beside the zoom box: see [`Zoom::PageWidth`].
 pub const PAGE_WIDTH: &str = "Page Width";
 pub const PAGE_WIDTH_TIP: &str = "Page Width: the page as wide as the window, at 100%";
+/// The View tab's Switch Background button, also in the status bar beside Page Width.
+pub const SWITCH_BACKGROUND_TIP: &str =
+    "Switch Background: show the page dark, or white again. The saved page is not changed";
 
 /// The tabs of the Document Editor pane, as in Word's Navigation pane.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -792,10 +836,8 @@ impl Component for Editor {
 
     fn create(path: &Option<PathBuf>, context: &ComponentContext<Self>) -> Self {
         let saved = settings::Settings::load();
-        let paragraph_size = saved
-            .paragraph_size
-            .filter(|size| PARAGRAPH_SIZES.iter().any(|&(_, s)| s == *size))
-            .unwrap_or(DEFAULT_PARAGRAPH_SIZE);
+        // Before themes, Settings › Options had the size of normal text.
+        let themes = crate::themes::Library::load(saved.paragraph_size);
         let close_guard = Rc::new(CloseGuard {
             settings: std::cell::RefCell::new(saved.clone()),
             ..CloseGuard::default()
@@ -828,6 +870,10 @@ impl Component for Editor {
             pandoc_copied: false,
             exporting: None,
             printing: None,
+            theme_name: themes.active().name,
+            themes_saved: std::cell::RefCell::new(themes.clone()),
+            themes,
+            theme_style_open: None,
             properties: Properties::None,
             web: ElementRef::new(),
             page: page::Page::default(),
@@ -839,10 +885,14 @@ impl Component for Editor {
             mode: Mode::Visual,
             source_snapshot: None,
             tab: Tab::Home,
+            tab_from: Tab::Home,
             dirty: false,
             just_saved: false,
             saved_tag: None,
             file_info: None,
+            synced: false,
+            cloud_request: None,
+            cloud_task: None,
             dialog: None,
             pending_media: None,
             status: "Ready".into(),
@@ -858,7 +908,6 @@ impl Component for Editor {
                     .cursor_space
                     .filter(|space| CURSOR_SPACES.iter().any(|&(_, s)| s == *space))
                     .unwrap_or(DEFAULT_CURSOR_SPACE),
-                paragraph_size,
             },
             settings: None,
             // Settings › Options › Always show the Document Editor.
@@ -1019,6 +1068,7 @@ impl Editor {
                 self.run(Command::Kind(kind));
             }
             Msg::Tab(Some(text)) => {
+                self.tab_from = self.tab;
                 self.tab = match text.as_str() {
                     "File" => {
                         // Other windows add to the list too.
@@ -1108,6 +1158,20 @@ impl Editor {
                     self.run(Command::Export(format));
                 }
             }
+            Msg::ShareMenu(label) => {
+                if let Some(&(_, _, action)) =
+                    cloud::SHARE_MENU.iter().find(|(_, name, _)| *name == label)
+                {
+                    self.run(Command::Cloud(action));
+                }
+            }
+            Msg::CloudDone(action, result) => {
+                self.cloud_task = None;
+                match result {
+                    Ok(()) => crate::log::log!("OneDrive ran {}", action.name()),
+                    Err(error) => self.report(format!("{} did not open: {error}", action.name())),
+                }
+            }
             Msg::ExportReady(format, markdown, target, found) => {
                 self.export_with(format, markdown, target, found, context);
             }
@@ -1141,6 +1205,9 @@ impl Editor {
                     if category == SettingsCategory::Options && self.settings != Some(category) {
                         self.check_pandoc(context);
                     }
+                    if category == SettingsCategory::Themes && self.settings != Some(category) {
+                        self.reload_text_themes();
+                    }
                     self.settings = Some(category);
                 }
             }
@@ -1159,11 +1226,24 @@ impl Editor {
                     self.options.cursor_space = space;
                 }
             }
-            Msg::ParagraphSize(index) => {
-                if let Some(&(_, size)) = index.and_then(|index| PARAGRAPH_SIZES.get(index)) {
-                    self.options.paragraph_size = size;
+            Msg::TextTheme(index) => self.choose_text_theme(index),
+            Msg::NewTextTheme => self.new_text_theme(),
+            Msg::TextThemeName(name) => self.rename_text_theme(name),
+            Msg::DeleteTextTheme => self.ask_to_delete_text_theme(),
+            Msg::ImportTextTheme => self.import_text_theme(),
+            Msg::ExportTextTheme => self.export_text_theme(),
+            Msg::ThemeStyleOpen(index, open) => {
+                if open {
+                    self.theme_style_open = Some(index);
+                } else if self.theme_style_open == Some(index) {
+                    self.theme_style_open = None;
                 }
             }
+            Msg::ThemeFont(index, font) => self.set_theme_font(index, font),
+            Msg::ThemeWeight(index, weight) => self.set_theme_weight(index, weight),
+            Msg::ThemeSize(index, size) => self.set_theme_size(index, size),
+            Msg::ThemeColor(index, color) => self.set_theme_color(index, color),
+            Msg::ResetThemeStyle(index) => self.reset_theme_style(index),
             Msg::ColorsChanged => self.accent = theme::system_accent(),
             Msg::ColorScheme(scheme) => {
                 self.scheme = scheme;
@@ -1344,6 +1424,7 @@ impl Editor {
         // After the message, which may have changed the theme.
         self.color_caption_buttons();
         self.update_saved_tag(context);
+        self.start_cloud(context);
         self.sync_page();
         self.close_guard.dirty.set(self.dirty);
         self.remember_choices();
@@ -1389,16 +1470,24 @@ impl Editor {
         });
     }
 
-    /// Sends the page the view settings when they change: zoom, page width, colors, text size
-    /// and the room kept below the cursor.
+    /// Sends the page the view settings when they change: zoom, page width, colors, the text
+    /// theme and the room kept below the cursor.
     fn sync_page(&mut self) {
+        let theme = self.themes.active();
+        // The Styles box shows each style as the theme has it.
+        styles_box::set_looks(&theme);
+        let variables: serde_json::Map<String, Value> = theme
+            .css_variables()
+            .into_iter()
+            .map(|(name, value)| (name, Value::String(value)))
+            .collect();
         let settings = json!({
             "type": "settings",
             "zoom": self.zoom,
             "fit": self.page_fit.is_some(),
             "darkPage": self.dark_page,
-            // Points to pixels.
-            "bodyPx": f64::from(self.options.paragraph_size) * 4.0 / 3.0,
+            // The text theme, as CSS variables.
+            "theme": variables,
             "cursorSpace": self.options.cursor_space,
             // The app's theme, which may differ from Windows': the page's scroll bars and
             // controls follow it.
@@ -1731,7 +1820,9 @@ impl Editor {
             document_editor: self.options.document_editor,
             unsaved_badge: self.options.unsaved_badge,
             cursor_space: Some(self.options.cursor_space),
-            paragraph_size: Some(self.options.paragraph_size),
+            // No longer chosen here (the text theme has it), but kept as it was for builds of
+            // the app from before themes.
+            paragraph_size: settings.paragraph_size,
             pandoc: self
                 .pandoc_path
                 .as_ref()
@@ -1740,6 +1831,12 @@ impl Editor {
         if *settings != next {
             next.save_changes(&settings);
             *settings = next;
+        }
+        // The text themes, in a file of their own.
+        let mut themes = self.themes_saved.borrow_mut();
+        if *themes != self.themes {
+            self.themes.save();
+            *themes = self.themes.clone();
         }
     }
 
@@ -1849,9 +1946,25 @@ impl Editor {
             Command::ClearRecent => self.recent = recent::clear(),
             Command::Save => self.save(false, None),
             Command::About => self.settings = Some(SettingsCategory::About),
+            Command::TextTheme(index) => self.choose_text_theme(Some(index)),
+            Command::ThemeManager => {
+                // Another window may have changed the themes.
+                if self.settings != Some(SettingsCategory::Themes) {
+                    self.reload_text_themes();
+                }
+                self.settings = Some(SettingsCategory::Themes);
+            }
             Command::OpenUrl(url) => open_url(url),
             Command::SaveAs => self.save(true, None),
             Command::Export(format) => self.export(format, None),
+            Command::Cloud(action) => {
+                // OneDrive shares the file as saved, so the page's changes are saved first.
+                if self.dirty {
+                    self.save(false, Some(Pending::Cloud(action)));
+                } else {
+                    self.continue_pending(Pending::Cloud(action));
+                }
+            }
             Command::Rename => {
                 // Only a page saved to a file has a name to change.
                 if let Some(path) = &self.path {
@@ -2004,7 +2117,8 @@ impl Editor {
             | DialogKind::Rename
             | DialogKind::Dictionary
             | DialogKind::PandocMissing(_)
-            | DialogKind::Exported(_) => Vec::new(),
+            | DialogKind::Exported(_)
+            | DialogKind::DeleteTheme(_) => Vec::new(),
         };
         self.dialog = Some(Dialog { kind, fields });
     }
@@ -2026,6 +2140,12 @@ impl Editor {
                 ContentDialogResult::Secondary => self.continue_pending(pending),
                 _ => {}
             },
+            // Over Settings, like the dictionary.
+            DialogKind::DeleteTheme(name) => {
+                if result == ContentDialogResult::Primary {
+                    self.delete_text_theme(&name);
+                }
+            }
             // Over Settings: the page is not there to take the focus.
             DialogKind::Dictionary => {
                 if result == ContentDialogResult::Primary {
@@ -2163,6 +2283,11 @@ impl Editor {
                 }
             }
             Pending::OpenFile(path) => self.open_path(path),
+            Pending::Cloud(action) => {
+                if self.synced {
+                    self.cloud_request = Some(action);
+                }
+            }
         }
     }
 
@@ -2192,6 +2317,25 @@ impl Editor {
     /// Reads what Windows knows about the open file, for the Document Properties page.
     fn read_file_info(&mut self) {
         self.file_info = self.path.as_deref().and_then(file_info::FileInfo::read);
+        self.synced = self.path.as_deref().is_some_and(cloud::is_synced);
+    }
+
+    /// Runs the OneDrive command asked for (see `cloud`), off the UI thread: OneDrive opens its
+    /// own window for it. One at a time.
+    fn start_cloud(&mut self, context: &ComponentContext<Self>) {
+        let Some(action) = self.cloud_request.take() else {
+            return;
+        };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.cloud_task.is_some() {
+            return;
+        }
+        let window = self.close_guard.window.get();
+        self.cloud_task = Some(context.spawn_background(move |_| {
+            Msg::CloudDone(action, cloud::run(action, &path, window))
+        }));
     }
 
     /// Puts a file opened or saved at the top of File › Open recent (not in `KB_SELF_TEST`).

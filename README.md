@@ -17,10 +17,12 @@ SharePoint Article Manager is a "What You See is What You Get" (WYSIWYG) text ed
 - Find and Replace (One, All, Ignore One, Ignore All), with exact ("term") and wildcard (term*) searches
 - Word count
 - Export as Microsoft Word (.docx), PDF or HTML, using [Pandoc](https://pandoc.org), which you install separately
+- Theme Manager (Settings): text themes for your organization's branding, with the font, color, weight and size of Headings 1–6 and Paragraph, applied to the visual editor and to exports. SharePoint's look is the built-in theme, and themes can be shared as JSON files
 - Optional SharePoint-style "Unsaved" badge (Settings), and a brief green "Saved" tag after each save
 - Windows native spell check in the Visual and Markdown editors, with ignored words kept in each document's own `Dictionary` property
 - Document properties (YAML front matter), dictionary and file properties on one page
 - Open recent files from the File tab
+- Share, Copy Link and Manage Access (the Share button, right of Settings), and View Online and Version History (File tab), for files in a folder OneDrive syncs from OneDrive or SharePoint. These open OneDrive's own dialogs, so the app needs no sign-in. Unsaved changes are saved first
 - Can be set as the default app for Markdown files (Settings)
 
 ## Planned Features

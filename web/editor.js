@@ -8,7 +8,7 @@
 //   load {doc}                    a new document (undo starts empty)
 //   source {markdown}             show the Markdown view with this text
 //   visual                        show the visual view again, as it was
-//   settings {zoom, fit, darkPage, bodyPx, cursorSpace, windowDark, accent}
+//   settings {zoom, fit, darkPage, theme, cursorSpace, windowDark, accent}
 //   command {name, ...}           an editing command (see `commands`)
 //   get {id, what}                reply {id, doc | markdown | blocks}; `spelling` is what there is
 //                                 to check in the view that is showing: blocks or markdown
@@ -479,7 +479,7 @@ const extensions = [
 let editor = null;
 let mode = 'visual';
 let dirty = false;
-let settings = { zoom: 1, fit: false, darkPage: false, bodyPx: 14, cursorSpace: 33 };
+let settings = { zoom: 1, fit: false, darkPage: false, theme: {}, cursorSpace: 33 };
 /** Blank page added at the end after a heading jump, so the last heading can reach the top. */
 let reachRoom = false;
 
@@ -543,7 +543,11 @@ function applySettings() {
   const root = document.documentElement;
   const zoom = settings.fit ? 1 : settings.zoom;
   root.style.setProperty('--zoom', String(zoom));
-  root.style.setProperty('--body-size', `${settings.bodyPx / 16}rem`);
+  // The text theme (Settings › Theme Manager): CSS variables such as --h1-font and --p-size,
+  // checked by the app (font names cannot end the value).
+  for (const [name, value] of Object.entries(settings.theme || {})) {
+    if (name.startsWith('--')) root.style.setProperty(name, value);
+  }
   root.classList.toggle('dark-page', !!settings.darkPage);
   // Scroll bars (and checkboxes) in the app's theme, not Windows'.
   root.style.colorScheme = settings.windowDark ? 'dark' : 'light';

@@ -1,6 +1,6 @@
 [package]
 name = "kb-editor"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.95"
 description = "SharePoint Article Manager: a native Markdown editor for SharePoint Knowledge Base articles"
@@ -32,6 +32,11 @@ members = [".", "tools/bindgen", "tools/webview-bindgen"]
 # windows-reactor 0.100 only exposes RichEditBox as plain text. The vendored copy adds
 # `ElementRef::request_native_object` so the editor can reach the WinUI text object model, and
 # wraps long tooltips (`Tooltip::text`), which are cut off otherwise, and keeps all the lines of
-# a multi-line TextBox's text (`TextBoxAcceptsReturn` is set before it).
+# a multi-line TextBox's text (`TextBoxAcceptsReturn` is set before it). DropDownButton takes
+# `resource_overrides` as Button does, for the Share button's accent fill, and a menu item can
+# have an icon (`MenuItem::with_icon`, XAML path markup), for the Share menu, drawn at the
+# ribbon's 20 pixels rather than WinUI's 16. A Border can
+# animate its child in with a ContentThemeTransition (`Border::content_transition`), for the
+# selected tab's underline.
 [patch.crates-io]
 windows-reactor = { path = "vendor/windows-reactor" }

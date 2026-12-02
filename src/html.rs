@@ -2,6 +2,7 @@
 //! Pandoc makes what is in the page; this puts it in a document that looks as the editor does.
 
 use crate::markdown::{About, Place};
+use crate::themes::Theme;
 
 const STYLES: &str = include_str!("../assets/export.css");
 /// What the document may do: show pictures and its own styles. It runs no scripts.
@@ -10,14 +11,8 @@ const POLICY: &str = "default-src 'none'; img-src data: https: http:; style-src 
 const FEWEST_PLACES: usize = 3;
 
 /// The HTML document around `body`. `places` are the headings to list as its contents, `name` is
-/// its title if the page has none, and `body_size` the size of normal text in points.
-pub fn document(
-    body: &str,
-    about: &About,
-    places: &[Place],
-    name: &str,
-    body_size: f32,
-) -> String {
+/// its title if the page has none, and `theme` gives its text its fonts, colors and sizes.
+pub fn document(body: &str, about: &About, places: &[Place], name: &str, theme: &Theme) -> String {
     let mut head = format!(
         "<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\">\n\
@@ -37,10 +32,16 @@ pub fn document(
     // The check boxes say how things are; they are not for ticking.
     let body = body.replace("<input type=\"checkbox\"", "<input type=\"checkbox\" disabled");
     let contents = contents(title, places);
-    let rem = body_size * 4.0 / 3.0 / 16.0;
+    // The theme's values for the variables the styles use. (Font names are kept clean of
+    // anything that would end the style: see `themes::clean_font`.)
+    let variables: String = theme
+        .css_variables()
+        .iter()
+        .map(|(name, value)| format!(" {name}: {value};"))
+        .collect();
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n{head}<style>\n{STYLES}\
-         :root {{ --body-size: {rem}rem; }}\n</style>\n</head>\n\
+         :root {{{variables} }}\n</style>\n</head>\n\
          <body>\n{contents}<main>\n{heading}{body}</main>\n</body>\n</html>\n"
     )
 }
@@ -152,14 +153,37 @@ mod tests {
             show_title: true,
             details: vec![("author".into(), "\"><script>".into())],
         };
-        let html = document("<p>x</p>\n", &about, &[], "file", 12.0);
+        let mut theme = Theme::sharepoint();
+        theme.styles[crate::themes::PARAGRAPH].size = 16.0;
+        let html = document("<p>x</p>\n", &about, &[], "file", &theme);
         assert!(html.contains("<title>A &lt;b&gt; &amp; &quot;c&quot;</title>"));
         assert!(html.contains("<h1>A &lt;b&gt; &amp; &quot;c&quot;</h1>"));
         assert!(!html.contains("<script"));
         assert!(html.contains("--body-size: 1rem;"));
-        let untitled = document("<p>x</p>\n", &About::default(), &[], "file", 10.5);
+        let untitled = document("<p>x</p>\n", &About::default(), &[], "file", &sharepoint());
         assert!(untitled.contains("<title>file</title>") && !untitled.contains("<h1>"));
         assert!(untitled.contains("--body-size: 0.875rem;"));
+    }
+
+    fn sharepoint() -> Theme {
+        Theme::sharepoint()
+    }
+
+    #[test]
+    fn the_theme_styles_the_page() {
+        let mut theme = Theme::sharepoint();
+        theme.styles[0].font = "Georgia".into();
+        theme.styles[0].color = [0, 0x33, 0x66];
+        theme.styles[crate::themes::PARAGRAPH].weight = 300;
+        let html = document("<h1>x</h1>\n", &About::default(), &[], "file", &theme);
+        let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
+        assert!(style.contains("--h1-font: \"Georgia\", \"Segoe UI\""));
+        assert!(style.contains("--h1-color: #003366;"));
+        assert!(style.contains("--p-weight: 300;"));
+        // The styles use them; quotes are not themed.
+        assert!(style.contains("font-family: var(--h1-font)"));
+        assert!(style.contains("font-weight: var(--p-weight)"));
+        assert!(!style.contains("--quote-"));
     }
 
     fn place(level: u8, text: &str, id: &str) -> Place {
@@ -201,7 +225,7 @@ mod tests {
             ..About::default()
         };
         let places = [place(2, "A <b> & \"c\"", "a-b--c"), place(2, "d", "d")];
-        let html = document("", &about, &places, "file", 12.0);
+        let html = document("", &about, &places, "file", &sharepoint());
         assert!(html.contains("<a href=\"#\">T</a>"));
         assert!(html.contains("under T\"") && html.contains(">A &lt;b&gt; &amp; &quot;c&quot;</a>"));
         // Unlike those of the page, these check boxes are for ticking.
@@ -211,6 +235,6 @@ mod tests {
     #[test]
     fn a_short_page_has_no_contents() {
         let places = [place(1, "a", "a"), place(2, "b", "b")];
-        assert!(!document("", &About::default(), &places, "file", 12.0).contains("<nav"));
+        assert!(!document("", &About::default(), &places, "file", &sharepoint()).contains("<nav"));
     }
 }

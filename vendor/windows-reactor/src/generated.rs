@@ -707,6 +707,7 @@ pub mod public {
         opacity_transition: Property<std::time::Duration>,
         scale: Property<f64>,
         scale_transition: Property<std::time::Duration>,
+        content_transition: Property<f64>,
         capture_pointer_on_press: Property<bool>,
         drop_policy: Property<DragDropPolicy>,
         events: Option<std::rc::Rc<BorderEvents>>,
@@ -827,6 +828,17 @@ pub mod public {
         pub fn scale_transition(mut self, value: impl Into<Option<std::time::Duration>>) -> Self {
             let value = value.into();
             self.scale_transition = Property::from(value);
+            self
+        }
+        /// Vendored addition: a `ContentThemeTransition` for the child (`ChildTransitions`), which
+        /// slides in from this many pixels to the side (negative: from the left) as it fades in.
+        pub fn content_transition(mut self, horizontal_offset: impl Into<Option<f64>>) -> Self {
+            let value = horizontal_offset.into();
+            assert!(
+                value.as_ref().is_none_or(|value| value.is_finite()),
+                "Border ContentTransition must be finite"
+            );
+            self.content_transition = Property::from(value);
             self
         }
         pub fn capture_pointer_on_press(mut self, value: impl Into<Option<bool>>) -> Self {
@@ -4144,6 +4156,7 @@ pub mod public {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct DropDownButton {
         is_enabled: Property<bool>,
+        resource_overrides: Property<ResourceOverrides>,
         on_click: Option<Callback<()>>,
         element_state: Option<std::rc::Rc<ElementState>>,
         content: Option<Box<Element>>,
@@ -4155,6 +4168,11 @@ pub mod public {
         pub fn is_enabled(mut self, value: impl Into<Option<bool>>) -> Self {
             let value = value.into();
             self.is_enabled = Property::from(value);
+            self
+        }
+        pub fn resource_overrides(mut self, value: impl Into<Option<ResourceOverrides>>) -> Self {
+            let value = value.into();
+            self.resource_overrides = Property::from(value);
             self
         }
         pub fn on_click(mut self, callback: impl IntoUnitCallback) -> Self {
@@ -6519,6 +6537,7 @@ pub mod public {
                         opacity_transition,
                         scale,
                         scale_transition,
+                        content_transition,
                         capture_pointer_on_press,
                         drop_policy,
                         events,
@@ -6536,6 +6555,7 @@ pub mod public {
                             opacity_transition,
                             scale,
                             scale_transition,
+                            content_transition,
                             capture_pointer_on_press,
                             drop_policy,
                             events,
@@ -7683,6 +7703,7 @@ pub mod public {
                     let value = std::rc::Rc::unwrap_or_clone(value);
                     let DropDownButton {
                         is_enabled,
+                        resource_overrides,
                         on_click,
                         element_state,
                         content,
@@ -7692,6 +7713,7 @@ pub mod public {
                         props: MountedProps::DropDownButton(std::rc::Rc::new(
                             DropDownButtonMountedProps {
                                 is_enabled,
+                                resource_overrides,
                                 on_click,
                             },
                         )),
@@ -8263,6 +8285,7 @@ pub mod public {
                         && value.opacity_transition == mounted.opacity_transition
                         && f64_property_eq(&value.scale, &mounted.scale)
                         && value.scale_transition == mounted.scale_transition
+                        && f64_property_eq(&value.content_transition, &mounted.content_transition)
                         && value.capture_pointer_on_press == mounted.capture_pointer_on_press
                         && value.drop_policy == mounted.drop_policy
                         && value.events == mounted.events
@@ -8547,6 +8570,7 @@ pub mod public {
                 }
                 (Self::DropDownButton(value), MountedProps::DropDownButton(mounted)) => {
                     true && value.is_enabled == mounted.is_enabled
+                        && value.resource_overrides == mounted.resource_overrides
                         && value.on_click == mounted.on_click
                 }
                 (Self::CommandBar(_), MountedProps::CommandBar(_)) => true,
@@ -9589,6 +9613,13 @@ impl MountedPropsExt for MountedProps {
                     match &values.scale_transition {
                         Property::Inherited => None,
                         Property::Set(value) => Some(PropertyValueRef::Duration(*value)),
+                    },
+                );
+                visit(
+                    PropertyId::BorderContentTransition,
+                    match &values.content_transition {
+                        Property::Inherited => None,
+                        Property::Set(value) => Some(PropertyValueRef::F64(*value)),
                     },
                 );
                 visit(
@@ -10797,6 +10828,13 @@ impl MountedPropsExt for MountedProps {
                     match &values.is_enabled {
                         Property::Inherited => None,
                         Property::Set(value) => Some(PropertyValueRef::Bool(*value)),
+                    },
+                );
+                visit(
+                    PropertyId::DropDownButtonResources,
+                    match &values.resource_overrides {
+                        Property::Inherited => None,
+                        Property::Set(value) => Some(PropertyValueRef::ResourceOverrides(value)),
                     },
                 );
             }
@@ -12696,6 +12734,7 @@ pub(crate) struct BorderMountedProps {
     opacity_transition: Property<std::time::Duration>,
     scale: Property<f64>,
     scale_transition: Property<std::time::Duration>,
+    content_transition: Property<f64>,
     capture_pointer_on_press: Property<bool>,
     drop_policy: Property<DragDropPolicy>,
     events: Option<std::rc::Rc<BorderEvents>>,
@@ -12710,6 +12749,7 @@ impl PartialEq for BorderMountedProps {
             && self.opacity_transition == other.opacity_transition
             && f64_property_eq(&self.scale, &other.scale)
             && self.scale_transition == other.scale_transition
+            && f64_property_eq(&self.content_transition, &other.content_transition)
             && self.capture_pointer_on_press == other.capture_pointer_on_press
             && self.drop_policy == other.drop_policy
             && self.events == other.events
@@ -13403,11 +13443,14 @@ impl PartialEq for TeachingTipMountedProps {
 #[derive(Clone, Debug)]
 pub(crate) struct DropDownButtonMountedProps {
     is_enabled: Property<bool>,
+    resource_overrides: Property<ResourceOverrides>,
     on_click: Option<Callback<()>>,
 }
 impl PartialEq for DropDownButtonMountedProps {
     fn eq(&self, other: &Self) -> bool {
-        true && self.is_enabled == other.is_enabled && self.on_click == other.on_click
+        true && self.is_enabled == other.is_enabled
+            && self.resource_overrides == other.resource_overrides
+            && self.on_click == other.on_click
     }
 }
 #[derive(Clone, Debug)]
@@ -13871,6 +13914,7 @@ pub enum PropertyId {
     BorderOpacityTransition,
     BorderScale,
     BorderScaleTransition,
+    BorderContentTransition,
     BorderCapturePointerOnPress,
     BorderAllowDrop,
     BreadcrumbBarItemsSource,
@@ -14023,6 +14067,7 @@ pub enum PropertyId {
     TeachingTipActionButtonContent,
     TeachingTipCloseButtonContent,
     DropDownButtonIsEnabled,
+    DropDownButtonResources,
     AppBarButtonLabel,
     AppBarButtonIsEnabled,
     MenuBarItemTitle,
@@ -15053,6 +15098,18 @@ const BORDER_PROPERTIES: &[PropertyDescriptor] = &[
         field: "scale_transition",
         value: "Duration",
         interface: "Microsoft.UI.Xaml.IUIElement",
+        clearable: true,
+        feedback: None,
+        feedback_contract: None,
+        observes_feedback: false,
+    },
+    // Vendored addition: `ChildTransitions` holding a ContentThemeTransition.
+    PropertyDescriptor {
+        id: PropertyId::BorderContentTransition,
+        name: "ChildTransitions",
+        field: "content_transition",
+        value: "F64",
+        interface: "Microsoft.UI.Xaml.Controls.IBorder",
         clearable: true,
         feedback: None,
         feedback_contract: None,
@@ -17398,17 +17455,31 @@ const TEACHING_TIP_EVENTS: &[EventDescriptor] = &[
     },
 ];
 const TEACHING_TIP_SLOTS: &[SlotDescriptor] = &[];
-const DROP_DOWN_BUTTON_PROPERTIES: &[PropertyDescriptor] = &[PropertyDescriptor {
-    id: PropertyId::DropDownButtonIsEnabled,
-    name: "IsEnabled",
-    field: "is_enabled",
-    value: "Bool",
-    interface: "Microsoft.UI.Xaml.Controls.IControl",
-    clearable: true,
-    feedback: None,
-    feedback_contract: None,
-    observes_feedback: false,
-}];
+const DROP_DOWN_BUTTON_PROPERTIES: &[PropertyDescriptor] = &[
+    PropertyDescriptor {
+        id: PropertyId::DropDownButtonIsEnabled,
+        name: "IsEnabled",
+        field: "is_enabled",
+        value: "Bool",
+        interface: "Microsoft.UI.Xaml.Controls.IControl",
+        clearable: true,
+        feedback: None,
+        feedback_contract: None,
+        observes_feedback: false,
+    },
+    // Vendored addition: lightweight styling, applied as Button's is (see native/winui/mod.rs).
+    PropertyDescriptor {
+        id: PropertyId::DropDownButtonResources,
+        name: "Resources",
+        field: "resource_overrides",
+        value: "ResourceOverrides",
+        interface: "Microsoft.UI.Xaml.IFrameworkElement",
+        clearable: true,
+        feedback: None,
+        feedback_contract: None,
+        observes_feedback: false,
+    },
+];
 const DROP_DOWN_BUTTON_EVENTS: &[EventDescriptor] = &[EventDescriptor {
     id: EventId::DropDownButtonClick,
     name: "Click",

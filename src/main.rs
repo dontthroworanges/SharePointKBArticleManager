@@ -7,10 +7,12 @@ mod app;
 mod bridge;
 mod docx;
 mod download;
+mod fonts;
 mod html;
 mod log;
 mod markdown;
 mod pandoc;
+mod themes;
 mod webview;
 mod winui;
 

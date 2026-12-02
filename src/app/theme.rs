@@ -213,6 +213,32 @@ pub fn window_handle(element: &windows_core::IUnknown) -> Result<isize> {
 }
 
 /// Whether dark text reads better than white on `color` (the YIQ brightness test).
+/// A button filled with the accent color, as Word's Share button is: its fill, under the
+/// pointer, pressed, and its text, black or white, whichever reads on the accent.
+pub struct AccentButton {
+    pub fill: Color,
+    pub hover: Color,
+    pub pressed: Color,
+    pub text: Color,
+}
+
+impl Palette {
+    pub fn accent_button(&self) -> AccentButton {
+        let accent = self.band;
+        let text = if is_light(accent) {
+            Color::rgb(0, 0, 0)
+        } else {
+            Color::rgb(255, 255, 255)
+        };
+        AccentButton {
+            fill: accent,
+            hover: mix(accent, text, 0.12),
+            pressed: mix(accent, text, 0.24),
+            text,
+        }
+    }
+}
+
 fn is_light(color: Color) -> bool {
     let brightness = u32::from(color.r) * 299 + u32::from(color.g) * 587 + u32::from(color.b) * 114;
     brightness / 1000 > 150

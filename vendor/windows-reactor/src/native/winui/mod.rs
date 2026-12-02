@@ -411,6 +411,9 @@ fn build_command_bar_element(
     }
 }
 
+/// Vendored addition: the size menu item icons are drawn at (`MenuItem::with_icon`).
+const MENU_ICON_SIZE: f64 = 20.0;
+
 fn build_menu_items(
     items: &[MenuItem],
     owner: NodeId,
@@ -421,9 +424,47 @@ fn build_menu_items(
 ) -> Result<(), RuntimeError> {
     for item in items {
         let native: MenuFlyoutItemBase = match item {
-            MenuItem::Item { label, enabled, .. } => {
+            MenuItem::Item {
+                label,
+                enabled,
+                icon,
+                ..
+            } => {
                 let item = MenuFlyoutItem::new().map_err(native_error)?;
                 item.SetText(label).map_err(native_error)?;
+                // Vendored addition: an icon from XAML path markup, as `PathIcon` views draw.
+                if let Some(path) = icon {
+                    let type_name = TypeName {
+                        name: "Microsoft.UI.Xaml.Media.Geometry".into(),
+                        kind: TypeKind::Metadata,
+                    };
+                    let value =
+                        windows_reference::IReference::<windows_core::HSTRING>::from(path.as_str());
+                    let geometry = XamlBindingHelper::ConvertValue(&type_name, &value)
+                        .and_then(|value| value.cast::<Geometry>())
+                        .map_err(native_error)?;
+                    let path_icon = bindings::PathIcon::new().map_err(native_error)?;
+                    path_icon.SetData(&geometry).map_err(native_error)?;
+                    // Full size (20 pixels), as the app's ribbon icons are. The item's template
+                    // puts the icon in a 16-pixel Viewbox, which would shrink it: drawn at 20 but
+                    // asking for 16 (a negative margin all round), it is drawn unscaled, centered
+                    // on the slot, spilling 2 pixels past each side. The label stays where the
+                    // template puts it (28 in), 10 pixels from the icon.
+                    let element = path_icon.cast::<IFrameworkElement>().map_err(native_error)?;
+                    element.SetWidth(MENU_ICON_SIZE).map_err(native_error)?;
+                    element.SetHeight(MENU_ICON_SIZE).map_err(native_error)?;
+                    let spill = (MENU_ICON_SIZE - 16.0) / 2.0;
+                    element
+                        .SetMargin(bindings::Thickness {
+                            left: -spill,
+                            top: -spill,
+                            right: -spill,
+                            bottom: -spill,
+                        })
+                        .map_err(native_error)?;
+                    item.SetIcon(&path_icon.cast::<IconElement>().map_err(native_error)?)
+                        .map_err(native_error)?;
+                }
                 item.cast::<IControl>()
                     .and_then(|control| control.SetIsEnabled(*enabled))
                     .map_err(native_error)?;
@@ -1903,7 +1944,7 @@ impl WinUiRuntime {
                         _ => Err(RuntimeError::UnsupportedKind),
                     };
                 }
-                if *property == PropertyId::ButtonResources {
+                if matches!(property, PropertyId::ButtonResources | PropertyId::DropDownButtonResources) {
                     return match value {
                         PropertyValue::ResourceOverrides(value) => {
                             self.set_resource_overrides(*node, value)
@@ -2001,7 +2042,7 @@ impl WinUiRuntime {
                 ) {
                     return self.set_key_accelerators(*node, &KeyAccelerators::default());
                 }
-                if *property == PropertyId::ButtonResources {
+                if matches!(property, PropertyId::ButtonResources | PropertyId::DropDownButtonResources) {
                     return self.clear_resource_overrides(*node);
                 }
                 let target = PropertyTarget::resolve(self, *node, *property)?;

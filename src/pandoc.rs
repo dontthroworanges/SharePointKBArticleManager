@@ -8,6 +8,7 @@
 use crate::markdown::{
     ExportFormat, PANDOC_API_VERSION, PictureFile, Place, about, pictures, places, to_pandoc,
 };
+use crate::themes::Theme;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -140,13 +141,13 @@ pub const PRINT_FILE: &str = "page.html";
 pub fn print_html(
     pandoc: &Pandoc,
     markdown: &str,
-    body_size: f32,
+    theme: &Theme,
     target: &Path,
 ) -> Result<(Folder, Notes), String> {
     let (body, notes) =
         convert_html(pandoc, ExportFormat::Pdf, markdown, crate::download::get)?;
     // No contents: a PDF has bookmarks.
-    let document = html_document(&body, markdown, &[], body_size, target);
+    let document = html_document(&body, markdown, &[], theme, target);
     let folder = Folder::new().map_err(|error| format!("No room to work in: {error}"))?;
     std::fs::write(folder.0.join(PRINT_FILE), document)
         .map_err(|error| format!("A temporary file could not be written: {error}"))?;
@@ -157,34 +158,34 @@ fn html_document(
     body: &str,
     markdown: &str,
     contents: &[Place],
-    body_size: f32,
+    theme: &Theme,
     target: &Path,
 ) -> String {
     let name = target.file_stem().unwrap_or_default().to_string_lossy();
-    crate::html::document(body, &about(markdown), contents, &name, body_size)
+    crate::html::document(body, &about(markdown), contents, &name, theme)
 }
 
-/// Writes the page in a format, with normal text of a size in points. Its pictures are
+/// Writes the page in a format, in a text theme. Its pictures are
 /// downloaded. (A PDF is printed: see `print_html`.)
 pub fn export(
     pandoc: &Pandoc,
     format: ExportFormat,
     markdown: &str,
-    body_size: f32,
+    theme: &Theme,
     target: &Path,
 ) -> Result<Notes, String> {
     let download = crate::download::get;
     let (document, notes) = match format {
         ExportFormat::Word => {
             let (document, notes) = convert(pandoc, markdown, download)?;
-            let document = crate::docx::finish(&document, body_size)
+            let document = crate::docx::finish(&document, theme, &crate::fonts::is_installed)
                 .map_err(|error| format!("Pandoc's document could not be read: {error}"))?;
             (document, notes)
         }
         ExportFormat::Html => {
             let (body, notes) = convert_html(pandoc, format, markdown, download)?;
             let contents = places(markdown);
-            let document = html_document(&body, markdown, &contents, body_size, target);
+            let document = html_document(&body, markdown, &contents, theme, target);
             (document.into_bytes(), notes)
         }
         ExportFormat::Pdf => return Err("A PDF is printed, not converted.".into()),
@@ -603,7 +604,7 @@ mod tests {
             if let Some(folder) = std::env::var_os("KB_EXPORT_FOLDER") {
                 let name = path.with_extension("docx");
                 let target = Path::new(&folder).join(name.file_name().unwrap());
-                let document = crate::docx::finish(&document, 10.5).unwrap();
+                let document = crate::docx::finish(&document, &Theme::sharepoint(), &crate::fonts::is_installed).unwrap();
                 std::fs::write(&target, document).unwrap();
                 let html =
                     convert_html(&pandoc, ExportFormat::Html, &markdown, |_| Ok(png.to_vec())).expect("HTML");
@@ -613,7 +614,7 @@ mod tests {
                     assert!(html.0.contains(&format!(" id=\"{}\"", place.id)), "{place:?}");
                 }
                 let html =
-                    crate::html::document(&html.0, &about(&markdown), &contents, "page", 10.5);
+                    crate::html::document(&html.0, &about(&markdown), &contents, "page", &Theme::sharepoint());
                 std::fs::write(target.with_extension("html"), html).unwrap();
             }
         }
