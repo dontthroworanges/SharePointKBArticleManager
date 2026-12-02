@@ -70,6 +70,23 @@ pub fn pictures(source: &str) -> Vec<String> {
     writer.wanted
 }
 
+/// A heading, and where it is in an exported page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// 1 through 6.
+    pub level: u8,
+    pub text: String,
+    /// What links to it name, without the `#`.
+    pub id: String,
+}
+
+/// The headings of the page that have text, in order, with the IDs that `to_pandoc` gives them.
+pub fn places(source: &str) -> Vec<Place> {
+    let mut writer = Writer::default();
+    writer.document(source);
+    writer.places
+}
+
 /// The page as a Pandoc document. `files` has the file for each picture there is one for, by the
 /// picture's address; the others become links. The document names no other files.
 pub fn to_pandoc(
@@ -158,6 +175,7 @@ struct Writer {
     files: HashMap<String, PictureFile>,
     wanted: Vec<String>,
     anchors: Anchorizer,
+    places: Vec<Place>,
     /// There is a Heading 1.
     has_title: bool,
 }
@@ -192,9 +210,14 @@ impl Writer {
             }
             NodeValue::Heading(heading) => {
                 self.has_title |= heading.level == 1;
-                let id = self.anchors.anchorize(&plain_text(source));
+                let text = plain_text(source);
+                let id = self.anchors.anchorize(&text);
                 let inlines = self.inlines(source);
                 let level = heading.level.clamp(1, 6);
+                let text = text.trim().to_string();
+                if !text.is_empty() {
+                    self.places.push(Place { level, text, id: id.clone() });
+                }
                 out.push(node("Header", json!([level, [id, [], []], inlines])));
             }
             NodeValue::BlockQuote => {
@@ -500,6 +523,30 @@ mod tests {
             ["Strong", "Emph", "Strikeout", "Span", "Code", "Math"]
         );
         assert_eq!(blocks[0]["c"][6]["c"][0], json!(["", ["mark"], []]));
+    }
+
+    #[test]
+    fn headings_are_listed_by_the_ids_they_are_given() {
+        let source = "# A *b* `c`\n\n```\n# not\n```\n\n## Same\n\n> ## Same\n\n## ???\n\n##\n\n## \u{c9}t\u{e9}\n";
+        let places = places(source);
+        let list: Vec<_> = places
+            .iter()
+            .map(|place| (place.level, place.text.as_str(), place.id.as_str()))
+            .collect();
+        assert_eq!(
+            list,
+            [
+                (1, "A b c", "a-b-c"),
+                (2, "Same", "same"),
+                (2, "Same", "same-1"),
+                (2, "???", "-1"),
+                (2, "\u{c9}t\u{e9}", "\u{e9}t\u{e9}"),
+            ]
+        );
+        let json = convert(source).to_string();
+        for place in places {
+            assert!(json.contains(&format!("[\"{}\",[],[]]", place.id)), "{place:?}");
+        }
     }
 
     #[test]

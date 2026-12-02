@@ -719,6 +719,7 @@ pub const MAX_ZOOM: f64 = 5.0;
 pub const ZOOM_PRESETS: [u16; 8] = [50, 75, 100, 125, 150, 200, 300, 500];
 /// The View tab's Page Width button, beside the zoom box: see [`Zoom::PageWidth`].
 pub const PAGE_WIDTH: &str = "Page Width";
+pub const PAGE_WIDTH_TIP: &str = "Page Width: the page as wide as the window, at 100%";
 
 /// The tabs of the Document Editor pane, as in Word's Navigation pane.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -961,7 +962,6 @@ impl Component for Editor {
 impl Editor {
     fn update_inner(&mut self, message: Msg, context: &ComponentContext<Self>) {
         self.hook_keys(context);
-        self.color_caption_buttons();
         self.find_window();
         self.hook_styles_box();
         match message {
@@ -1341,6 +1341,8 @@ impl Editor {
             self.check_spelling();
         }
         self.spelling_was_shown = spelling_shown;
+        // After the message, which may have changed the theme.
+        self.color_caption_buttons();
         self.update_saved_tag(context);
         self.sync_page();
         self.close_guard.dirty.set(self.dirty);
@@ -1792,7 +1794,7 @@ impl Editor {
         });
     }
 
-    /// Colors the system's minimize, maximize and close buttons for the title band. This runs on
+    /// Colors the system's minimize, maximize and close buttons for the title band. This runs after
     /// every message until it works (the window has no XAML root at first), and again when the
     /// theme or accent changes.
     fn color_caption_buttons(&self) {

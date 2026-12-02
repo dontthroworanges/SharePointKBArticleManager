@@ -793,7 +793,7 @@ impl Editor {
                         Tool::new(
                             Icon::Path(icons::PAGE_WIDTH),
                             PAGE_WIDTH,
-                            "Page Width: the page as wide as the window, at 100%",
+                            PAGE_WIDTH_TIP,
                             Command::Zoom(Zoom::PageWidth),
                         )
                         .active(self.page_fit.is_some()),

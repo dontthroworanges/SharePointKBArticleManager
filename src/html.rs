@@ -1,15 +1,23 @@
 //! A page exported as HTML: one file, with its styles and pictures in it, that needs nothing else.
 //! Pandoc makes what is in the page; this puts it in a document that looks as the editor does.
 
-use crate::markdown::About;
+use crate::markdown::{About, Place};
 
 const STYLES: &str = include_str!("../assets/export.css");
 /// What the document may do: show pictures and its own styles. It runs no scripts.
 const POLICY: &str = "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'";
+/// The fewest headings worth a list of contents.
+const FEWEST_PLACES: usize = 3;
 
-/// The HTML document around `body`. `name` is its title if the page has none, and `body_size` the
-/// size of normal text in points.
-pub fn document(body: &str, about: &About, name: &str, body_size: f32) -> String {
+/// The HTML document around `body`. `places` are the headings to list as its contents, `name` is
+/// its title if the page has none, and `body_size` the size of normal text in points.
+pub fn document(
+    body: &str,
+    about: &About,
+    places: &[Place],
+    name: &str,
+    body_size: f32,
+) -> String {
     let mut head = format!(
         "<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\">\n\
@@ -20,19 +28,64 @@ pub fn document(body: &str, about: &About, name: &str, body_size: f32) -> String
     for (key, value) in &about.details {
         head += &format!("<meta name=\"{}\" content=\"{}\">\n", escaped(key), escaped(value));
     }
-    let heading = match &about.title {
+    let title = about.title.as_ref().filter(|_| about.show_title);
+    let heading = match title {
         // The page has no heading of its own for a title.
-        Some(title) if about.show_title => format!("<h1>{}</h1>\n", escaped(title)),
-        _ => String::new(),
+        Some(title) => format!("<h1>{}</h1>\n", escaped(title)),
+        None => String::new(),
     };
     // The check boxes say how things are; they are not for ticking.
     let body = body.replace("<input type=\"checkbox\"", "<input type=\"checkbox\" disabled");
+    let contents = contents(title, places);
     let rem = body_size * 4.0 / 3.0 / 16.0;
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n{head}<style>\n{STYLES}\
          :root {{ --body-size: {rem}rem; }}\n</style>\n</head>\n\
-         <body>\n<main>\n{heading}{body}</main>\n</body>\n</html>\n"
+         <body>\n{contents}<main>\n{heading}{body}</main>\n</body>\n</html>\n"
     )
+}
+
+/// The list of headings beside the page, which needs no scripts: links, and check boxes that hide
+/// what is under a heading. `title` is a heading that the page itself does not have. Nothing, if
+/// there is too little to list.
+fn contents(title: Option<&String>, places: &[Place]) -> String {
+    // Without an ID, a link is to the top of the page.
+    let title = title.map(|text| Place { level: 1, text: text.clone(), id: String::new() });
+    let places: Vec<Place> = title.into_iter().chain(places.iter().cloned()).collect();
+    if places.len() < FEWEST_PLACES {
+        return String::new();
+    }
+    let mut list = String::new();
+    list_places(&places, &mut list);
+    format!(
+        "<nav class=\"contents\" aria-label=\"Contents\">\n<details open>\n\
+         <summary>Contents</summary>\n{list}</details>\n</nav>\n"
+    )
+}
+
+/// Each heading, with those of lower levels that follow it in a list of their own.
+fn list_places(places: &[Place], out: &mut String) {
+    *out += "<ul>\n";
+    let mut rest = places;
+    while let Some((place, after)) = rest.split_first() {
+        let count = after.iter().take_while(|next| next.level > place.level).count();
+        let (under, next) = after.split_at(count);
+        let text = escaped(&place.text);
+        *out += "<li>";
+        if !under.is_empty() {
+            *out += &format!(
+                "<input type=\"checkbox\" checked aria-label=\"Show headings under {text}\">"
+            );
+        }
+        *out += &format!("<a href=\"#{}\">{text}</a>", escaped(&place.id));
+        if !under.is_empty() {
+            *out += "\n";
+            list_places(under, out);
+        }
+        *out += "</li>\n";
+        rest = next;
+    }
+    *out += "</ul>\n";
 }
 
 /// An address that is the picture itself, if it is of a kind browsers show.
@@ -99,13 +152,65 @@ mod tests {
             show_title: true,
             details: vec![("author".into(), "\"><script>".into())],
         };
-        let html = document("<p>x</p>\n", &about, "file", 12.0);
+        let html = document("<p>x</p>\n", &about, &[], "file", 12.0);
         assert!(html.contains("<title>A &lt;b&gt; &amp; &quot;c&quot;</title>"));
         assert!(html.contains("<h1>A &lt;b&gt; &amp; &quot;c&quot;</h1>"));
         assert!(!html.contains("<script"));
         assert!(html.contains("--body-size: 1rem;"));
-        let untitled = document("<p>x</p>\n", &About::default(), "file", 10.5);
+        let untitled = document("<p>x</p>\n", &About::default(), &[], "file", 10.5);
         assert!(untitled.contains("<title>file</title>") && !untitled.contains("<h1>"));
         assert!(untitled.contains("--body-size: 0.875rem;"));
+    }
+
+    fn place(level: u8, text: &str, id: &str) -> Place {
+        Place { level, text: text.into(), id: id.into() }
+    }
+
+    #[test]
+    fn contents_are_nested_by_level() {
+        // Levels are left out, and the first is not the highest.
+        let places = [
+            place(3, "a", "a"),
+            place(1, "b", "b"),
+            place(4, "c", "c"),
+            place(2, "d", "d"),
+            place(1, "e", "e"),
+        ];
+        let html = contents(None, &places);
+        let (_, list) = html.split_once("</summary>").unwrap();
+        let list: String = list
+            .split('<')
+            .filter_map(|tag| match tag.split([' ', '>']).next()? {
+                "ul" => Some("("),
+                "/ul" => Some(")"),
+                "input" => Some("+"),
+                "a" => tag.split_once('>').map(|(_, text)| text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(list, "(a+b(cd)e)");
+        assert!(html.contains("<a href=\"#c\">c</a>"));
+        assert_eq!(html.matches("<li>").count(), html.matches("</li>").count());
+    }
+
+    #[test]
+    fn contents_have_the_title_and_are_text() {
+        let about = About {
+            title: Some("T".into()),
+            show_title: true,
+            ..About::default()
+        };
+        let places = [place(2, "A <b> & \"c\"", "a-b--c"), place(2, "d", "d")];
+        let html = document("", &about, &places, "file", 12.0);
+        assert!(html.contains("<a href=\"#\">T</a>"));
+        assert!(html.contains("under T\"") && html.contains(">A &lt;b&gt; &amp; &quot;c&quot;</a>"));
+        // Unlike those of the page, these check boxes are for ticking.
+        assert!(!html.contains(" disabled") && !html.contains("<script"));
+    }
+
+    #[test]
+    fn a_short_page_has_no_contents() {
+        let places = [place(1, "a", "a"), place(2, "b", "b")];
+        assert!(!document("", &About::default(), &places, "file", 12.0).contains("<nav"));
     }
 }

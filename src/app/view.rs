@@ -20,6 +20,8 @@ const BACK_BUTTON_INSET: f64 = 52.0;
 const CENTERED_TITLE_MARGIN: f64 = 240.0;
 const DIVIDER: ThemeBrush = ThemeBrush::Divider;
 const MUTED: ThemeBrush = ThemeBrush::SecondaryText;
+/// Room either side of the status bar's dividers.
+const STATUS_SPACING: f64 = 10.0;
 /// The Document Editor's width limits; the user sets the width by dragging its edge.
 const NAVIGATION_MIN: f64 = 200.0;
 const NAVIGATION_MAX: f64 = 640.0;
@@ -516,8 +518,13 @@ impl Editor {
             .padding(Thickness::xy(12.0, 4.0))
             .content(
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
-                    .column_spacing(24.0)
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
+                    .column_spacing(STATUS_SPACING)
                     .vertical_alignment(VerticalAlignment::Center)
                     .children((
                         // Word's word count. No status messages, as in the web editor.
@@ -528,43 +535,73 @@ impl Editor {
                             .vertical_alignment(VerticalAlignment::Center)
                             .grid_column(0),
                         self.view_switch(context).in_column(1),
-                        self.zoom_slider(context).in_column(2),
+                        status_divider().grid_column(2),
+                        self.zoom_slider(context).in_column(3),
                     )),
             )
     }
 
-    /// Word's view buttons beside the zoom: the visual page or the Markdown source, with the
-    /// one showing highlighted.
+    /// Word's view buttons beside the zoom: Page Width, then the visual page or the Markdown
+    /// source, with what is on highlighted.
     fn view_switch(&self, context: &mut ViewContext<Self>) -> View {
-        let button = |context: &mut ViewContext<Self>, mode: Mode, icon: View, tip: &str| {
-            let selected = self.mode == mode;
-            // Small, as in the web editor: just room for a 16-pixel icon inside the button's
-            // own padding (11 pixels a side, 5 above and 6 below), which clips what is larger.
+        let button = |context: &mut ViewContext<Self>,
+                      selected: bool,
+                      icon: &'static str,
+                      tip: &str,
+                      command: Command| {
+            // Just room for a 20-pixel icon inside the button's own padding (11 pixels a side,
+            // 5 above and 6 below), which clips what is larger.
             let button = Button::new()
                 .min_width(0.0)
                 .min_height(0.0)
-                .width(40.0)
-                .height(30.0)
-                .on_click(context.message(Msg::Command(Command::Mode(mode))));
+                .width(44.0)
+                .height(32.0)
+                .on_click(context.message(Msg::Command(command)));
             let button = if selected {
                 button.resource_overrides(active_resources())
             } else {
                 button.style(ButtonStyle::Subtle)
             };
-            let button = button.content(icon.tooltip(tip));
             // Keyed by selection and theme: a live button keeps its first colors.
             (
-                format!("{mode:?}-{selected}-{}", theme::current().key()),
-                button,
+                format!("{command:?}-{selected}-{}", theme::current().key()),
+                View::from(button.content(path_icon(icon, 20.0).tooltip(tip))),
             )
         };
-        let visual = button(context, Mode::Visual, path_icon(icons::VISUAL, 16.0), "Visual");
-        let source = button(context, Mode::Source, path_icon(icons::SOURCE, 16.0), "Markdown");
+        let buttons = vec![
+            button(
+                context,
+                self.page_fit.is_some(),
+                icons::PAGE_WIDTH,
+                PAGE_WIDTH_TIP,
+                Command::Zoom(Zoom::PageWidth),
+            ),
+            (
+                "divider".to_string(),
+                status_divider()
+                    .margin(Thickness::xy(STATUS_SPACING - 2.0, 0.0))
+                    .into(),
+            ),
+            button(
+                context,
+                self.mode == Mode::Visual,
+                icons::VISUAL,
+                "Visual",
+                Command::Mode(Mode::Visual),
+            ),
+            button(
+                context,
+                self.mode == Mode::Source,
+                icons::SOURCE,
+                "Markdown",
+                Command::Mode(Mode::Source),
+            ),
+        ];
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(2.0)
             .vertical_alignment(VerticalAlignment::Center)
-            .keyed_children(vec![visual, source])
+            .keyed_children(buttons)
     }
 
     /// Word's status bar zoom: −, a slider with 100% in the middle, +, and the percentage
@@ -765,6 +802,15 @@ fn overflow_menu(items: Vec<Item>) -> (Vec<MenuItem>, Vec<(String, Command)>) {
         }
     }
     (menu, commands)
+}
+
+/// A divider between the groups of the status bar's buttons.
+fn status_divider() -> Border {
+    Border::new()
+        .background(DIVIDER)
+        .width(1.0)
+        .height(20.0)
+        .vertical_alignment(VerticalAlignment::Center)
 }
 
 fn separator() -> Item {

@@ -87,11 +87,82 @@ img { max-width: 100%; max-height: 20rem; height: auto; vertical-align: bottom; 
 /* A wide equation scrolls sideways. */
 p:has(> math[display="block"]) { padding: 4px 0; overflow: auto hidden; }
 
+/* The contents: above the page, or beside it where there is room. */
+html { scroll-behavior: smooth; }
+:is(h1, h2, h3, h4, h5, h6):target {
+  scroll-margin-top: 1.5rem;
+  background: #eff6fc;
+  box-shadow: 0 0 0 4px #eff6fc;
+}
+.contents {
+  box-sizing: border-box;
+  max-width: 900px;
+  margin: 0 auto 1rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.contents details {
+  box-sizing: border-box;
+  max-height: 50vh;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid #e1e1e1;
+  border-radius: 4px;
+}
+.contents summary { padding: 0.625rem 0.75rem; font-weight: 600; cursor: pointer; }
+.contents ul { margin: 0; padding: 0; list-style: none; }
+.contents details > ul { padding: 0 0.5rem 0.5rem; }
+.contents li { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); }
+.contents li > a { grid-column: 2; }
+.contents li > ul { grid-column: 1 / -1; padding-left: 0.75rem; }
+.contents a { padding: 0.25rem 0.375rem; border-radius: 3px; color: var(--text); text-decoration: none; }
+.contents a:hover { background: var(--code-bg); color: var(--link); }
+.contents :focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+/* A check box that looks like a chevron: down if what is under the heading shows. */
+.contents input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.625rem;
+  margin: 0;
+  border-radius: 3px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.contents input:hover { background: var(--code-bg); }
+.contents input::before {
+  content: "";
+  width: 0.3rem;
+  height: 0.3rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.contents input:checked::before { transform: rotate(45deg); }
+.contents input:not(:checked) ~ ul { display: none; }
+
+@media screen and (min-width: 1000px) {
+  body:has(> .contents) { display: flex; align-items: flex-start; gap: 24px; }
+  body > .contents { position: sticky; top: 24px; flex: none; width: 17rem; margin: 0; }
+  /* Closed, it leaves the page its room. */
+  body > .contents:has(> details:not([open])) { width: auto; }
+  .contents details { max-height: calc(100vh - 48px); }
+  .contents + main { flex: 0 1 900px; min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
 @media (max-width: 640px) {
   body { padding: 0; }
+  .contents { margin: 0; }
+  .contents details { border-width: 0 0 1px; border-radius: 0; }
   main { padding: 1.5rem 1rem; border: none; border-radius: 0; }
 }
 @media print {
+  .contents { display: none; }
+  :is(h1, h2, h3, h4, h5, h6):target { background: none; box-shadow: none; }
   body { padding: 0; background: none; }
   main { max-width: none; padding: 0; border: none; }
   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
