@@ -319,6 +319,9 @@ pub struct Library {
     pub themes: Vec<Theme>,
     /// The name of the theme in use.
     pub active: String,
+    /// Settings › Theme Manager › Default theme: the theme to use when the app opens without a
+    /// document. None: the theme last used.
+    pub default: Option<String>,
 }
 
 impl Default for Library {
@@ -326,6 +329,7 @@ impl Default for Library {
         Self {
             themes: Vec::new(),
             active: SHAREPOINT.to_string(),
+            default: None,
         }
     }
 }
@@ -394,8 +398,18 @@ impl Library {
         self.themes.push(theme);
     }
 
+    /// Uses the default theme, if there is one: for a window opened without a document.
+    pub fn use_default(&mut self) {
+        if let Some(default) = self.default.clone() {
+            self.active = default;
+        }
+    }
+
     /// Removes the user's theme in use, and goes back to SharePoint's.
     pub fn remove_active(&mut self) {
+        if self.default.as_deref() == Some(self.active.as_str()) {
+            self.default = None;
+        }
         self.themes.retain(|theme| theme.name != self.active);
         self.active = SHAREPOINT.to_string();
     }
@@ -414,6 +428,9 @@ impl Library {
             return false;
         };
         theme.name = name.clone();
+        if self.default.as_deref() == Some(self.active.as_str()) {
+            self.default = Some(name.clone());
+        }
         self.active = name;
         true
     }
@@ -472,12 +489,22 @@ impl Library {
         {
             library.active = active.to_string();
         }
+        if let Some(default) = value.get("default").and_then(Value::as_str) {
+            library.default = library
+                .all()
+                .into_iter()
+                .map(|theme| theme.name)
+                .find(|name| name.eq_ignore_ascii_case(default));
+        }
         library
     }
 
     fn to_text(&self) -> String {
         let themes: Vec<Value> = self.themes.iter().map(Theme::to_json).collect();
-        let value = json!({ "active": self.active, "themes": themes });
+        let mut value = json!({ "active": self.active, "themes": themes });
+        if let Some(default) = &self.default {
+            value["default"] = json!(default);
+        }
         serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
@@ -519,6 +546,29 @@ pub fn write_file(theme: &Theme, path: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_theme_is_kept_and_follows_its_theme() {
+        let mut library = Library::default();
+        let mut theme = Theme::sharepoint();
+        theme.name = "Contoso".into();
+        library.add(theme);
+        library.default = Some("Contoso".into());
+        library.active = SHAREPOINT.into();
+        let read = Library::parse(&library.to_text());
+        assert_eq!(read.default.as_deref(), Some("Contoso"));
+        let mut read = read;
+        read.use_default();
+        assert_eq!(read.active, "Contoso");
+        assert!(read.rename_active("Fabrikam"));
+        assert_eq!(read.default.as_deref(), Some("Fabrikam"));
+        read.remove_active();
+        assert_eq!(read.default, None);
+        // Without a default, the theme last used stays.
+        let mut last = Library::parse(&library.to_text().replace("\"default\"", "\"x\""));
+        last.use_default();
+        assert_eq!(last.active, SHAREPOINT);
+    }
 
     #[test]
     fn a_theme_survives_a_round_trip() {

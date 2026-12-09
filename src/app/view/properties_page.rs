@@ -17,6 +17,8 @@ impl Editor {
             self.custom_properties(context),
             section("Dictionary"),
             self.dictionary_card(context),
+            section("Theme"),
+            self.theme_card(context),
         ));
         let file = StackPanel::new()
             .spacing(4.0)
@@ -63,7 +65,7 @@ impl Editor {
                 TextBox::new()
                     .element_ref(&self.yaml_box)
                     // As the text box ends its lines.
-                    .text(dictionary::without(yaml).replace('\n', "\r"))
+                    .text(document_theme::shown(yaml).replace('\n', "\r"))
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
                     .min_height(160.0)
@@ -72,12 +74,12 @@ impl Editor {
                 false,
             ),
             Properties::Entries(entries)
-                if entries.iter().any(|entry| !dictionary::is_key(&entry.key)) =>
+                if entries.iter().any(|entry| !document_theme::is_hidden_key(&entry.key)) =>
             {
                 let rows = entries
                     .iter()
                     .enumerate()
-                    .filter(|(_, entry)| !dictionary::is_key(&entry.key))
+                    .filter(|(_, entry)| !document_theme::is_hidden_key(&entry.key))
                     .map(|(index, entry)| (index as u64, property_row(context, index, entry)))
                     .collect::<Vec<_>>();
                 (StackPanel::new().spacing(6.0).keyed_children(rows), true)
@@ -115,8 +117,8 @@ impl Editor {
                 description(
                     "The dictionary is unique to SharePoint Article Manager; other apps do \
                      not use it to check spelling. The ignored words are stored in the document \
-                     itself, in a custom property named \"Dictionary\", separated by semicolons. \
-                     They stay with the document and do not affect others.",
+                     itself, in a custom property named \"KBArticleManagerDictionary\", \
+                     separated by semicolons. They stay with the document and do not affect others.",
                 ),
                 caption(&count),
                 Button::new()
@@ -132,6 +134,65 @@ impl Editor {
                                     .vertical_alignment(VerticalAlignment::Center),
                             )),
                     ),
+            )),
+        )
+    }
+
+    /// The theme the document asks for, chosen from the user's themes.
+    fn theme_card(&self, context: &mut ViewContext<Self>) -> View {
+        let source = self.mode == Mode::Source;
+        let (choices, current) = self.document_theme_choices();
+        let missing = current > self.themes.all().len();
+        let index = self
+            .document_theme_choice
+            .filter(|&index| index < choices.len())
+            .unwrap_or(current);
+        let note: View = if source {
+            description(
+                "In the Markdown view, set the theme in the front matter, as \
+                 KBArticleManagerTheme: followed by the theme's name. Switch back to Visual to \
+                 choose it here.",
+            )
+        } else if missing {
+            description(
+                "You have no theme of this name, so the theme in use stays as it is. Import \
+                 the theme in Settings › Theme Manager to use it with this document.",
+            )
+        } else {
+            View::empty()
+        };
+        card_border().content(
+            StackPanel::new().spacing(12.0).children((
+                description(
+                    "Choose a theme and select Apply to use it now and save the document with \
+                     it. When the document is opened, that theme is used for it in the editor, \
+                     and in what is exported from it, if you have a theme of that name. Apply \
+                     None to leave the theme as it is.",
+                ),
+                description(
+                    "The theme's name is stored in the document itself, in a custom property \
+                     named \"KBArticleManagerTheme\". The theme's fonts and colors are not; \
+                     share the theme from the Theme Manager for others to see it.",
+                ),
+                StackPanel::new().spacing(4.0).children((
+                    TextBlock::new().text("Document theme"),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            ComboBox::new()
+                                .items_source(choices)
+                                .selected_index(Some(index))
+                                .is_enabled(!source)
+                                .on_selection_changed(context.callback(Msg::DocumentTheme))
+                                .width(260.0),
+                            Button::new()
+                                .is_enabled(!source && self.can_apply_document_theme())
+                                .on_click(context.message(Msg::ApplyDocumentTheme))
+                                .content("Apply"),
+                        )),
+                )),
+                note,
             )),
         )
     }

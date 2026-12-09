@@ -1,11 +1,13 @@
 //! The window layout: a Word-style ribbon, the page, the Document Editor, and the status bar.
 
 use super::*;
+use crate::accessibility::{self, Severity};
 
 pub(super) mod icons;
 mod properties_page;
 mod ribbon;
 mod settings_page;
+mod syntax;
 
 // The window around the page follows the light or dark theme through WinUI's theme brushes.
 // Mica (the window backdrop) shows through the ribbon, panes and status bar; the area around
@@ -70,7 +72,8 @@ impl Editor {
                 None
             },
         );
-        // Navigation pane | page, as in Word.
+        // Navigation pane | page, as in Word, and in the Markdown view the syntax pane.
+        let syntax = self.syntax_shown();
         let body = Grid::new()
             .columns([
                 GridLength::Pixel(if self.show_navigation {
@@ -79,6 +82,7 @@ impl Editor {
                     0.0
                 }),
                 GridLength::STAR,
+                GridLength::Pixel(if syntax { self.syntax_width() } else { 0.0 }),
             ])
             .children((
                 if self.show_navigation {
@@ -87,6 +91,11 @@ impl Editor {
                     View::empty()
                 },
                 self.page().in_column(1),
+                if syntax {
+                    self.syntax_pane(context).in_column(2)
+                } else {
+                    View::empty()
+                },
             ));
 
         let (title, tabs) = self.title_band(context);
@@ -552,7 +561,8 @@ impl Editor {
                     TextBlock::new()
                         .text(
                             "A word in small letters is also ignored with capitals. The \
-                             dictionary is saved with the document, in its Dictionary property.",
+                             dictionary is saved with the document, in its \
+                             KBArticleManagerDictionary property.",
                         )
                         .foreground(MUTED)
                         .font_size(12.0)
@@ -563,7 +573,7 @@ impl Editor {
                 if reason.is_some() {
                     "This Pandoc can't be used"
                 } else {
-                    "Export needs Pandoc"
+                    "Import and export need Pandoc"
                 },
                 "Get Pandoc",
                 StackPanel::new().spacing(12.0).width(420.0).children((
@@ -576,14 +586,28 @@ impl Editor {
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
                         .text(
-                            "The app exports with Pandoc, a free program. It can be installed for just your account. Get it from its web page, or go to \
+                            "The app imports and exports with Pandoc, a free program. It can be \
+                             installed for just your account. Get it from its web page, or go to \
                              Settings for a command that installs it or to choose where it is. \
-                             Then export again.",
+                             Then try again.",
                         )
                         .foreground(MUTED)
                         .font_size(12.0)
                         .text_wrapping(TextWrapping::Wrap),
                 )),
+            ),
+            DialogKind::Imported(source) => (
+                "Import complete",
+                "",
+                ScrollViewer::new()
+                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                    .max_height(320.0)
+                    .content(
+                        TextBlock::new()
+                            .text(imported_text(source, &dialog.fields))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .width(420.0),
+                    ),
             ),
             DialogKind::Exported(path) => (
                 "Export complete",
@@ -617,6 +641,37 @@ impl Editor {
                     .width(420.0)
                     .into(),
             ),
+            DialogKind::ApplyDocumentTheme(name) => {
+                let what = match name {
+                    Some(name) => format!(
+                        "Applying the theme {name} saves this document straight away, with the \
+                         theme's name in its KBArticleManagerTheme property."
+                    ),
+                    None => "Removing the theme saves this document straight away, without its \
+                             KBArticleManagerTheme property."
+                        .to_string(),
+                };
+                let where_to = if self.path.is_none() {
+                    " As it has not been saved yet, you'll be asked where to save it."
+                } else {
+                    ""
+                };
+                (
+                    "Apply theme and save?",
+                    "Apply and save",
+                    StackPanel::new().spacing(12.0).width(420.0).children((
+                        TextBlock::new()
+                            .text(format!("{what}{where_to}"))
+                            .text_wrapping(TextWrapping::Wrap),
+                        CheckBox::new()
+                            .is_checked(dialog.fields.first().is_some_and(|f| f == "1"))
+                            .on_is_checked_changed(context.callback(|on: bool| {
+                                Msg::DialogField(0, if on { "1" } else { "" }.into())
+                            }))
+                            .content("Don't show this message again"),
+                    )),
+                )
+            }
         };
         let mut view = ContentDialog::new()
             .is_open(true)
@@ -624,6 +679,8 @@ impl Editor {
             .primary_button_text(primary)
             .close_button_text(if matches!(dialog.kind, DialogKind::Exported(_)) {
                 "Close"
+            } else if matches!(dialog.kind, DialogKind::Imported(_)) {
+                "OK"
             } else {
                 "Cancel"
             })
@@ -1138,11 +1195,12 @@ impl Editor {
         // The tools as text tabs. The selected one is underlined across its whole label (the
         // SelectorBar's indicator is a short fixed-width pill). Tabs that do not fit the pane
         // move into a "More" menu at the end of the row, as the ribbon's commands do.
-        const TABS: [(&str, ExplorerTab); 4] = [
+        const TABS: [(&str, ExplorerTab); 5] = [
             ("Navigation", ExplorerTab::Headings),
             ("Find", ExplorerTab::Find),
             ("Replace", ExplorerTab::Replace),
             ("Spelling", ExplorerTab::Spelling),
+            ("Accessibility", ExplorerTab::Accessibility),
         ];
         let shown = tabs_that_fit(
             &TABS.map(|(label, _)| label),
@@ -1222,8 +1280,11 @@ impl Editor {
         let tabs = Grid::new()
             .columns([GridLength::Auto, GridLength::Auto])
             .children((row.in_column(0), more.in_column(1)));
-        // The search box serves Navigation, Find and Replace; spelling has nothing to type.
-        let search: View = if self.explorer_tab == ExplorerTab::Spelling {
+        // The search box serves Navigation, Find and Replace; the checks have nothing to type.
+        let search: View = if matches!(
+            self.explorer_tab,
+            ExplorerTab::Spelling | ExplorerTab::Accessibility
+        ) {
             View::empty()
         } else {
             TextBox::new()
@@ -1239,6 +1300,7 @@ impl Editor {
             ExplorerTab::Find => self.results(context),
             ExplorerTab::Replace => self.replace_tab(context),
             ExplorerTab::Spelling => self.spelling_tab(context),
+            ExplorerTab::Accessibility => self.accessibility_tab(context),
         };
 
         let search_box = self.search_box.clone();
@@ -1350,6 +1412,80 @@ impl Editor {
             .rows([GridLength::Auto, GridLength::STAR])
             .row_spacing(10.0)
             .children((summary.in_row(0), list.in_row(1)))
+    }
+
+    /// The Accessibility tool: what in the page is hard to read with assistive technology, most
+    /// serious first, like Word's Accessibility pane.
+    fn accessibility_tab(&self, context: &mut ViewContext<Self>) -> View {
+        let Some(issues) = &self.accessibility else {
+            return StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(12.0)
+                .vertical_alignment(VerticalAlignment::Top)
+                .children((
+                    ProgressRing::new()
+                        .is_indeterminate(true)
+                        .is_active(true)
+                        .width(24.0)
+                        .height(24.0),
+                    TextBlock::new()
+                        .text("Checking accessibility…")
+                        .vertical_alignment(VerticalAlignment::Center),
+                ));
+        };
+        if issues.is_empty() {
+            return notice(
+                context,
+                "No accessibility issues found on this page. The check covers alt text, \
+                 headings, links, tables, the title, and the text theme's colors.",
+                None,
+            );
+        }
+        let count = |severity| {
+            issues
+                .iter()
+                .filter(|issue| issue.rule.severity() == severity)
+                .count()
+        };
+        let summary: Vec<String> = [
+            (Severity::Error, "error", "errors"),
+            (Severity::Warning, "warning", "warnings"),
+            (Severity::Tip, "tip", "tips"),
+        ]
+        .into_iter()
+        .filter_map(|(severity, one, many)| match count(severity) {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        })
+        .collect();
+        let header = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                caption(&summary.join(", ")).in_column(0),
+                Button::new()
+                    .on_click(context.message(Msg::AccessibilityCheck))
+                    .content("Check again")
+                    .tooltip("Check the page again")
+                    .in_column(1),
+            ));
+        let sender = context.sender();
+        let rows: Vec<_> = issues
+            .iter()
+            .enumerate()
+            .map(|(index, issue)| {
+                let fixable = !matches!(issue.fix, Some(Fix::EditPicture(..)))
+                    || self.mode == Mode::Visual;
+                (themed_key(index), accessibility_row(&sender, index, issue, fixable))
+            })
+            .collect();
+        let list = ScrollViewer::new()
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(StackPanel::new().spacing(8.0).keyed_children(rows));
+        Grid::new()
+            .rows([GridLength::Auto, GridLength::STAR])
+            .row_spacing(10.0)
+            .children((header.in_row(0), list.in_row(1)))
     }
 
     fn headings_tab(&self, context: &mut ViewContext<Self>) -> View {
@@ -1552,6 +1688,71 @@ impl Editor {
 
 /// One misspelling: the word in context (click to go to it), its suggestions (click to
 /// pick one), and Change, Change all, Ignore and Ignore all.
+/// An accessibility issue: how serious, what is wrong, where (a click goes there), why it
+/// matters and how to fix it, and a command that fixes it when there is one. `fixable`: its
+/// command can be used in the current view.
+fn accessibility_row(
+    sender: &LocalSender<Msg>,
+    index: usize,
+    issue: &accessibility::Issue,
+    fixable: bool,
+) -> View {
+    let dark = theme::current().dark;
+    let severity = issue.rule.severity();
+    // Windows' status colors, which read on the pane in either theme. The word says it too.
+    let color = match (severity, dark) {
+        (Severity::Error, false) => Color::rgb(0xC4, 0x2B, 0x1C),
+        (Severity::Error, true) => Color::rgb(0xFF, 0x99, 0xA4),
+        (Severity::Warning, false) => Color::rgb(0x9D, 0x5D, 0x00),
+        (Severity::Warning, true) => Color::rgb(0xFC, 0xE1, 0x00),
+        (Severity::Tip, false) => Color::rgb(0x00, 0x5F, 0xB8),
+        (Severity::Tip, true) => Color::rgb(0x99, 0xEB, 0xFF),
+    };
+    let title = StackPanel::new().spacing(2.0).children((
+        TextBlock::new()
+            .text(severity.name())
+            .font_size(12.0)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .foreground(Brush::from(color)),
+        TextBlock::new()
+            .text(issue.rule.title())
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text_wrapping(TextWrapping::Wrap),
+    ));
+    let detail = TextBlock::new()
+        .text(issue.detail.clone())
+        .text_wrapping(TextWrapping::Wrap);
+    let detail: View = if issue.place.is_some() {
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(sender.message(Msg::AccessibilityGoTo(index)))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Left)
+            .content(detail)
+            .tooltip("Go to it in the page")
+    } else {
+        detail.into()
+    };
+    let fix: View = match &issue.fix {
+        Some(fix) if fixable => Button::new()
+            .style(ButtonStyle::TextLink)
+            .on_click(sender.message(Msg::AccessibilityFix(index)))
+            .content(fix.label()),
+        _ => View::empty(),
+    };
+    Border::new()
+        .border_brush(DIVIDER)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(6.0))
+        .padding(Thickness::uniform(8.0))
+        .content(StackPanel::new().spacing(6.0).children((
+            title,
+            detail,
+            caption(issue.rule.advice()),
+            fix,
+        )))
+}
+
 fn spelling_row(
     sender: &LocalSender<Msg>,
     index: usize,
@@ -1957,6 +2158,20 @@ fn tab_label(text: &str) -> View {
 }
 
 /// What an export made, and what to know about it.
+/// What to know about a Word document just imported: that its page is not saved yet, and the
+/// notes.
+fn imported_text(source: &std::path::Path, notes: &[String]) -> String {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    let mut text = format!("{name} is a new page now, not saved yet.");
+    for note in notes {
+        text += "
+
+• ";
+        text += note;
+    }
+    text
+}
+
 fn exported_text(path: &std::path::Path, notes: &[String]) -> String {
     let mut text = path.display().to_string();
     for note in notes {

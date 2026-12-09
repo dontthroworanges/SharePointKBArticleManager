@@ -98,6 +98,7 @@ impl Editor {
     fn pick_export_file(&self, format: ExportFormat) -> Option<PathBuf> {
         let (title, kind, extension) = match format {
             ExportFormat::Word => ("Export to Word", "Word Document", "docx"),
+            ExportFormat::OpenDocument => ("Export to OpenDocument", "OpenDocument Text", "odt"),
             ExportFormat::Html => ("Export to HTML", "Web Page", "html"),
             ExportFormat::Pdf => ("Export to PDF", "PDF Document", "pdf"),
         };

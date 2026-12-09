@@ -1,16 +1,16 @@
 //! The document's own dictionary: the words its author chose to ignore when checking spelling,
-//! kept with the document in the `Dictionary` property of its front matter, on one line and
+//! kept with the document in the `KBArticleManagerDictionary` property of its front matter, on one line and
 //! separated by semicolons:
 //!
 //! ```yaml
-//! Dictionary: Contoso; Fabrikam; intranet
+//! KBArticleManagerDictionary: Contoso; Fabrikam; intranet
 //! ```
 
 use crate::markdown::{Properties, Property};
 use std::ops::Range;
 
 /// The property's name. Any case is read.
-pub const KEY: &str = "Dictionary";
+pub const KEY: &str = "KBArticleManagerDictionary";
 
 pub fn is_key(key: &str) -> bool {
     key.trim().eq_ignore_ascii_case(KEY)
@@ -144,17 +144,27 @@ pub fn set_in_source(markdown: &str, words: &[String]) -> String {
 
 /// YAML without its dictionary, for the Document Properties page, where that is on its own.
 pub fn without(yaml: &str) -> String {
+    without_key(yaml, is_key)
+}
+
+/// `edited`, which came from [`without`], with the dictionary of `yaml` put back.
+pub fn put_back(edited: &str, yaml: &str) -> String {
+    put_back_key(edited, yaml, is_key)
+}
+
+/// YAML without the property `is` names (and the indented lines that belong to it).
+pub fn without_key(yaml: &str, is: fn(&str) -> bool) -> String {
     let mut all = lines(yaml);
-    if let Some(range) = locate(&all) {
+    if let Some(range) = locate_key(&all, is) {
         all.drain(range);
     }
     all.join(separator(yaml))
 }
 
-/// `edited`, which came from [`without`], with the dictionary of `yaml` put back.
-pub fn put_back(edited: &str, yaml: &str) -> String {
+/// `edited`, which came from [`without_key`], with the property `is` names in `yaml` put back.
+pub fn put_back_key(edited: &str, yaml: &str, is: fn(&str) -> bool) -> String {
     let all = lines(yaml);
-    let Some(range) = locate(&all) else {
+    let Some(range) = locate_key(&all, is) else {
         return edited.to_string();
     };
     let mut output = lines(edited);
@@ -197,7 +207,7 @@ fn front_matter(lines: &[&str]) -> Option<Range<usize>> {
 }
 
 /// How the lines of `yaml` end: a text box separates its lines with carriage returns.
-fn separator(yaml: &str) -> &'static str {
+pub fn separator(yaml: &str) -> &'static str {
     if yaml.contains("\r\n") {
         "\r\n"
     } else if yaml.contains('\r') && !yaml.contains('\n') {
@@ -207,7 +217,7 @@ fn separator(yaml: &str) -> &'static str {
     }
 }
 
-fn lines(yaml: &str) -> Vec<&str> {
+pub fn lines(yaml: &str) -> Vec<&str> {
     yaml.split(separator(yaml)).collect()
 }
 
@@ -218,10 +228,15 @@ fn continues(line: &str) -> bool {
 
 /// The lines the dictionary takes up.
 fn locate(lines: &[&str]) -> Option<Range<usize>> {
+    locate_key(lines, is_key)
+}
+
+/// The lines the property `is` names takes up.
+pub fn locate_key(lines: &[&str], is: fn(&str) -> bool) -> Option<Range<usize>> {
     let start = lines.iter().position(|line| {
         !line.starts_with([' ', '\t'])
             && line.split_once(':').is_some_and(|(key, value)| {
-                is_key(key) && (value.trim_end().is_empty() || value.starts_with([' ', '\t']))
+                is(key) && (value.trim_end().is_empty() || value.starts_with([' ', '\t']))
             })
     })?;
     let more = lines[start + 1..]
@@ -280,6 +295,15 @@ fn with_terms(yaml: &str, words: &[String]) -> String {
 
 /// The words in a YAML scalar.
 fn read_value(value: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for word in read_scalar(value).split(';') {
+        push(&mut words, word);
+    }
+    words
+}
+
+/// The text of a YAML scalar on one line: without its quotes, or its comment.
+pub fn read_scalar(value: &str) -> String {
     let value = value.trim();
     let quoted = |quote: char| {
         (value.len() >= 2)
@@ -287,24 +311,23 @@ fn read_value(value: &str) -> Vec<String> {
             .strip_prefix(quote)?
             .strip_suffix(quote)
     };
-    let text = if let Some(inner) = quoted('"') {
+    if let Some(inner) = quoted('"') {
         inner.replace("\\\"", "\"").replace("\\\\", "\\")
     } else if let Some(inner) = quoted('\'') {
         inner.replace("''", "'")
     } else {
         // The rest is a comment.
-        value.split(" #").next().unwrap_or_default().to_string()
-    };
-    let mut words = Vec::new();
-    for word in text.split(';') {
-        push(&mut words, word);
+        value.split(" #").next().unwrap_or_default().trim().to_string()
     }
-    words
 }
 
 /// A YAML scalar holding `words`, in quotes only where YAML would read it as something else.
 fn write_value(words: &[String]) -> String {
-    let text = words.join("; ");
+    write_scalar(&words.join("; "))
+}
+
+/// A YAML scalar holding `text`, in quotes only where YAML would read it as something else.
+pub fn write_scalar(text: &str) -> String {
     let reserved = ["true", "false", "yes", "no", "on", "off", "null"];
     let plain = text.starts_with(char::is_alphabetic)
         && !text.contains(": ")
@@ -312,7 +335,7 @@ fn write_value(words: &[String]) -> String {
         && !text.ends_with(':')
         && !reserved.contains(&text.to_ascii_lowercase().as_str());
     if plain || text.is_empty() {
-        text
+        text.to_string()
     } else {
         format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
     }
@@ -332,7 +355,7 @@ mod tests {
         let saved = serialize(&page);
         assert_eq!(
             saved,
-            "---\ntitle: Page\nDictionary: Contoso; Fabrikam\n---\n\nText\n"
+            "---\ntitle: Page\nKBArticleManagerDictionary: Contoso; Fabrikam\n---\n\nText\n"
         );
         assert_eq!(terms(&parse(&saved).properties), ["Contoso", "Fabrikam"]);
     }
@@ -341,9 +364,9 @@ mod tests {
     fn a_page_without_properties_gets_them() {
         let mut page = parse("Text\n");
         add(&mut page.properties, "Contoso");
-        assert_eq!(serialize(&page), "---\nDictionary: Contoso\n---\n\nText\n");
+        assert_eq!(serialize(&page), "---\nKBArticleManagerDictionary: Contoso\n---\n\nText\n");
         let source = add_to_source("Text\n", ["Contoso"]);
-        assert_eq!(source, "---\nDictionary: Contoso\n---\n\nText\n");
+        assert_eq!(source, "---\nKBArticleManagerDictionary: Contoso\n---\n\nText\n");
     }
 
     #[test]
@@ -361,15 +384,15 @@ mod tests {
 
     #[test]
     fn the_markdown_changes_only_in_its_dictionary() {
-        let source = "---\ntags:\n  - a\ndictionary: Contoso\nlast: 1\n---\n\n# A\n\n---\n";
+        let source = "---\ntags:\n  - a\nkbarticlemanagerdictionary: Contoso\nlast: 1\n---\n\n# A\n\n---\n";
         assert_eq!(
             add_to_source(source, ["Contoso", "Fabrikam"]),
-            "---\ntags:\n  - a\nDictionary: Contoso; Fabrikam\nlast: 1\n---\n\n# A\n\n---\n"
+            "---\ntags:\n  - a\nKBArticleManagerDictionary: Contoso; Fabrikam\nlast: 1\n---\n\n# A\n\n---\n"
         );
         assert_eq!(add_to_source(source, ["Contoso"]), source);
         assert_eq!(
             add_to_source("---\n---\nText", ["Contoso"]),
-            "---\nDictionary: Contoso\n---\nText"
+            "---\nKBArticleManagerDictionary: Contoso\n---\nText"
         );
     }
 
@@ -377,53 +400,53 @@ mod tests {
     fn an_edited_dictionary_replaces_the_one_before() {
         let words = typed("Contoso\r Fabrikam ; intranet\n\nContoso");
         assert_eq!(words, ["Contoso", "Fabrikam", "intranet"]);
-        let mut page = parse("---\ndictionary: a\ntitle: Page\nDictionary: b\n---\n\nText\n");
+        let mut page = parse("---\nkbarticlemanagerdictionary: a\ntitle: Page\nKBArticleManagerDictionary: b\n---\n\nText\n");
         set(&mut page.properties, &words);
         assert_eq!(
             serialize(&page),
-            "---\ndictionary: Contoso; Fabrikam; intranet\ntitle: Page\n---\n\nText\n"
+            "---\nkbarticlemanagerdictionary: Contoso; Fabrikam; intranet\ntitle: Page\n---\n\nText\n"
         );
         set(&mut page.properties, &[]);
         assert_eq!(serialize(&page), "---\ntitle: Page\n---\n\nText\n");
         assert_eq!(
-            set_in_source("---\nDictionary: a\ntitle: Page\n---\n\nText\n", &[]),
+            set_in_source("---\nKBArticleManagerDictionary: a\ntitle: Page\n---\n\nText\n", &[]),
             "---\ntitle: Page\n---\n\nText\n"
         );
-        assert_eq!(set_in_source("---\nDictionary: a\n---\n\nText\n", &[]), "Text\n");
+        assert_eq!(set_in_source("---\nKBArticleManagerDictionary: a\n---\n\nText\n", &[]), "Text\n");
         assert_eq!(set_in_source("Text\n", &[]), "Text\n");
         assert_eq!(set_in_source("---\n---\nText", &[]), "---\n---\nText");
-        let mut only = parse("---\nDictionary: a\n---\n\nText\n");
+        let mut only = parse("---\nKBArticleManagerDictionary: a\n---\n\nText\n");
         set(&mut only.properties, &[]);
         assert_eq!(only.properties, Properties::None);
     }
 
     #[test]
     fn complex_yaml_keeps_everything_else() {
-        let yaml = "tags:\n  - a\nDictionary:\n  - Contoso\n  - Fabrikam\nlast: 1";
+        let yaml = "tags:\n  - a\nKBArticleManagerDictionary:\n  - Contoso\n  - Fabrikam\nlast: 1";
         let mut properties = Properties::Raw(yaml.into());
         assert_eq!(terms(&properties), ["Contoso", "Fabrikam"]);
         add(&mut properties, "intranet");
         assert_eq!(
             properties,
-            Properties::Raw("tags:\n  - a\nDictionary: Contoso; Fabrikam; intranet\nlast: 1".into())
+            Properties::Raw("tags:\n  - a\nKBArticleManagerDictionary: Contoso; Fabrikam; intranet\nlast: 1".into())
         );
     }
 
     #[test]
     fn a_hidden_dictionary_survives_edits_to_the_rest() {
-        let yaml = "tags:\n  - a\nDictionary: Contoso\nlast: 1";
+        let yaml = "tags:\n  - a\nKBArticleManagerDictionary: Contoso\nlast: 1";
         let shown = without(yaml);
         assert_eq!(shown, "tags:\n  - a\nlast: 1");
         assert_eq!(put_back(&shown, yaml), yaml);
-        assert_eq!(put_back("", yaml), "Dictionary: Contoso");
+        assert_eq!(put_back("", yaml), "KBArticleManagerDictionary: Contoso");
         assert_eq!(
             put_back("tags:\n  - a\n  - b\nlast: 2", yaml),
-            "tags:\n  - a\n  - b\nDictionary: Contoso\nlast: 2"
+            "tags:\n  - a\n  - b\nKBArticleManagerDictionary: Contoso\nlast: 2"
         );
         // As a text box has it.
         assert_eq!(
             put_back("tags:\r  - b\rlast: 2", yaml),
-            "tags:\r  - b\rDictionary: Contoso\rlast: 2"
+            "tags:\r  - b\rKBArticleManagerDictionary: Contoso\rlast: 2"
         );
     }
 }

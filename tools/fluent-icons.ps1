@@ -16,9 +16,10 @@ $icons = [ordered]@{
   SETTINGS='settings'; OPTIONS='options'; NEW_PAGE='document_add'; OPEN='folder_open';
   SAVE='save'; SAVE_AS='save_edit'; RENAME='rename'; PAGE_WIDTH='document_width'; RECENT='history';
   DICTIONARY='book_letter'; FLOWCHART='flowchart'; PROOFING='text_proofing_tools';
-  DARK_THEME='dark_theme'; EXPORT='document_arrow_right'; THEMES='text_font';
-  SHARE='share'; VIEW_ONLINE='globe';
-  VERSION_HISTORY='document_bullet_list_clock'
+  DARK_THEME='dark_theme'; EXPORT='document_arrow_right'; IMPORT='document_arrow_down'; THEMES='text_font';
+  SHARE='share'; VIEW_ONLINE='cloud';
+  VERSION_HISTORY='document_bullet_list_clock'; ACCESSIBILITY='accessibility_checkmark';
+  MARKDOWN='markdown'
 }
 $args_per = @{ M=2; L=2; H=1; V=1; C=6; S=4; Q=4; T=2; A=7; Z=0 }
 

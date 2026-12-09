@@ -93,8 +93,13 @@ li input { width: 13px; height: 13px; margin: 0 7px 0 -20px; vertical-align: -0.
 
 hr { border: none; border-top: 1px solid var(--rule); margin: 1.25em 0; padding: 4px 0; }
 
-table { border-collapse: collapse; width: 100%; table-layout: fixed; margin: 0 0 0.6em; }
-th, td { border: 1px solid var(--card-border); padding: 0.375rem 0.625rem; vertical-align: top; }
+/* Each cell draws its own lines, the first row and column the outer ones. Collapsed borders
+   would be drawn by the table itself, and a tagged PDF would then have that drawing among the
+   table's rows, which PDF/UA does not allow ("Invalid use of a TR structure element"). */
+table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; margin: 0 0 0.6em; }
+th, td { border: solid var(--card-border); border-width: 0 1px 1px 0; padding: 0.375rem 0.625rem; vertical-align: top; }
+tr > :first-child { border-left-width: 1px; }
+thead tr:first-child > *, table:not(:has(thead)) tr:first-child > * { border-top-width: 1px; }
 th { background: var(--card); font-weight: 600; }
 th:not([style]) { text-align: left; }
 

@@ -39,6 +39,150 @@ impl Editor {
         }
     }
 
+    /// The theme the document names, if the user has one of that name (in any case).
+    fn document_theme(&self) -> Option<Theme> {
+        let name = super::document_theme::name(&self.properties)?;
+        self.themes
+            .all()
+            .into_iter()
+            .find(|theme| theme.name.eq_ignore_ascii_case(&name))
+    }
+
+    /// Uses the theme the document names, as if chosen in Home › Styles, if the user has it.
+    pub(super) fn apply_document_theme(&mut self) {
+        if super::document_theme::name(&self.properties).is_none() {
+            return;
+        }
+        if self.document_theme().is_none() {
+            // Perhaps made or imported in another window since this one read the themes.
+            self.reload_text_themes();
+        }
+        if let Some(theme) = self.document_theme() {
+            if theme.name != self.themes.active().name {
+                self.status = format!("Using the theme {}, as this document asks", theme.name);
+            }
+            self.use_text_theme(theme.name);
+        }
+    }
+
+    /// The choices on the Document Properties page: None, every theme, and the theme the
+    /// document names if the user has none of that name, marked so. With the index of the
+    /// document's.
+    pub(super) fn document_theme_choices(&self) -> (Vec<String>, usize) {
+        let mut choices = vec!["None".to_string()];
+        choices.extend(self.themes.all().iter().map(Theme::display_name));
+        let index = match super::document_theme::name(&self.properties) {
+            None => 0,
+            Some(name) => match self
+                .themes
+                .all()
+                .iter()
+                .position(|theme| theme.name.eq_ignore_ascii_case(&name))
+            {
+                Some(index) => index + 1,
+                None => {
+                    choices.push(format!("{name} (not installed)"));
+                    choices.len() - 1
+                }
+            },
+        };
+        (choices, index)
+    }
+
+    /// Whether Document Properties › Theme › Apply would change anything: put another theme in
+    /// the document, or use the one it names, which is not in use.
+    pub(super) fn can_apply_document_theme(&self) -> bool {
+        let (choices, current) = self.document_theme_choices();
+        let index = self.document_theme_choice.unwrap_or(current);
+        let installed = index <= self.themes.all().len();
+        if index >= choices.len() || !installed {
+            return false;
+        }
+        index != current
+            || self
+                .document_theme()
+                .is_some_and(|theme| theme.name != self.themes.active().name)
+    }
+
+    /// The theme chosen in Document Properties › Theme (Some(None) for None); None if what is
+    /// chosen is the theme the document names, which the user does not have.
+    fn chosen_document_theme(&self) -> Option<Option<String>> {
+        let index = self
+            .document_theme_choice
+            .unwrap_or_else(|| self.document_theme_choices().1);
+        match index {
+            0 => Some(None),
+            index => Some(Some(self.themes.all().get(index - 1)?.name.clone())),
+        }
+    }
+
+    /// Document Properties › Theme › Apply. Naming another theme in the document saves it, so
+    /// that is said first, unless the user chose not to be told.
+    pub(super) fn apply_document_theme_choice(&mut self) {
+        let Some(name) = self.chosen_document_theme() else {
+            return;
+        };
+        let changes = super::document_theme::name(&self.properties).as_deref() != name.as_deref();
+        if changes && self.options.ask_document_theme {
+            if self.dialog.is_none() {
+                self.dialog = Some(Dialog {
+                    kind: DialogKind::ApplyDocumentTheme(name),
+                    fields: vec![String::new()],
+                });
+            }
+        } else {
+            self.set_document_theme(name);
+        }
+    }
+
+    /// Names the theme in the document (None: no theme), uses it, and saves the document if
+    /// that changed it.
+    pub(super) fn set_document_theme(&mut self, name: Option<String>) {
+        self.document_theme_choice = None;
+        let before = super::document_theme::name(&self.properties);
+        let changed = before.as_deref() != name.as_deref();
+        if changed {
+            super::document_theme::set(&mut self.properties, name.as_deref());
+            self.dirty = true;
+        }
+        if let Some(name) = &name {
+            self.status = format!("Applied the theme {name} to this document");
+            self.use_text_theme(name.clone());
+        } else if before.is_some() {
+            self.status = "This document no longer names a theme".into();
+        }
+        if changed {
+            self.save(false, None);
+        }
+    }
+
+    /// Settings › Theme Manager › Default theme: the choices, "Last used" first, and the index
+    /// of the one chosen.
+    pub(super) fn default_theme_choices(&self) -> (Vec<String>, usize) {
+        let all = self.themes.all();
+        let mut choices = vec!["Last used theme".to_string()];
+        choices.extend(all.iter().map(Theme::display_name));
+        let index = self
+            .themes
+            .default
+            .as_ref()
+            .and_then(|name| all.iter().position(|theme| &theme.name == name))
+            .map_or(0, |index| index + 1);
+        (choices, index)
+    }
+
+    pub(super) fn choose_default_text_theme(&mut self, index: Option<usize>) {
+        match index {
+            Some(0) => self.themes.default = None,
+            Some(index) => {
+                if let Some(theme) = self.themes.all().into_iter().nth(index - 1) {
+                    self.themes.default = Some(theme.name);
+                }
+            }
+            None => {}
+        }
+    }
+
     /// A copy of the theme in use, to change.
     pub(super) fn new_text_theme(&mut self) {
         let mut theme = self.themes.active();

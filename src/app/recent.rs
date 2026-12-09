@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 
 /// How many files are remembered.
 const MAX: usize = 10;
-/// The longest folder shown whole in the menu, in characters.
-const MAX_FOLDER: usize = 60;
 
 pub fn load() -> Vec<PathBuf> {
     list_path()
@@ -36,24 +34,11 @@ pub fn clear() -> Vec<PathBuf> {
     change(Vec::clear)
 }
 
-/// How the file at `index` reads in the menu. The number keeps labels apart (Reactor reports a
-/// menu click by its label): shortened folders can look alike.
+/// How the file at `index` reads in the menu: its number and file name, without the folder. The
+/// number keeps labels apart (Reactor reports a menu click by its label): files in different
+/// folders can share a name.
 pub fn label(index: usize, path: &Path) -> String {
-    let name = super::file_name(path);
-    let folder = path
-        .parent()
-        .map(|folder| folder.display().to_string())
-        .unwrap_or_default();
-    let length = folder.chars().count();
-    let folder = if length > MAX_FOLDER {
-        let end: String = folder.chars().skip(length - MAX_FOLDER).collect();
-        // From a whole folder name, when there is one.
-        let end = end.find(std::path::MAIN_SEPARATOR).map_or(end.as_str(), |start| &end[start..]);
-        format!("…{end}")
-    } else {
-        folder
-    };
-    format!("{}  {name}  –  {folder}", index + 1)
+    format!("{}  {}", index + 1, super::file_name(path))
 }
 
 fn change(edit: impl FnOnce(&mut Vec<PathBuf>)) -> Vec<PathBuf> {
@@ -117,12 +102,8 @@ mod tests {
     }
 
     #[test]
-    fn labels_differ_and_shorten_long_folders() {
-        assert_eq!(label(0, Path::new(r"C:\KB\a.md")), r"1  a.md  –  C:\KB");
-        let long = PathBuf::from(format!(r"C:\{}\KB\a.md", "x".repeat(100)));
-        let text = label(1, &long);
-        assert!(text.starts_with("2  a.md  –  …") && text.ends_with(r"\KB"));
-        assert!(text.chars().count() < 80);
-        assert_ne!(label(2, &long), text);
+    fn labels_show_the_name_only_and_differ() {
+        assert_eq!(label(0, Path::new(r"C:\KB\a.md")), "1  a.md");
+        assert_eq!(label(1, Path::new(r"C:\Other\a.md")), "2  a.md");
     }
 }

@@ -241,9 +241,21 @@ impl Editor {
                 ]),
             ),
             Group::new(
-                "Export",
+                "Import & Export",
                 Shape::Large,
-                vec![Control::Button(export)],
+                vec![
+                    Control::Tool(
+                        Tool::new(
+                            Icon::Path(icons::IMPORT),
+                            if self.importing.is_none() { "Import" } else { "Importing…" },
+                            "Open a Word document (.docx) as a new page",
+                            Command::Import,
+                        )
+                        .enabled(self.importing.is_none())
+                        .labeled(),
+                    ),
+                    Control::Button(export),
+                ],
             ),
             // OneDrive's own commands, for a file it syncs from OneDrive or SharePoint.
             Group::new(
@@ -366,7 +378,12 @@ impl Editor {
                 24.0 + 20.0 + 8.0 + text_width(label, 14.0) + 8.0 + 10.0,
             ),
             RibbonLayout::Classic => (
-                button.min_width(56.0).height(CLASSIC_HEIGHT),
+                // From the top, as every large button is: icons and names line up across the
+                // ribbon, with room below for a second line or the chevron.
+                button
+                    .min_width(56.0)
+                    .height(CLASSIC_HEIGHT)
+                    .vertical_content_alignment(VerticalAlignment::Top),
                 StackPanel::new()
                     .spacing(4.0)
                     .horizontal_alignment(HorizontalAlignment::Center)
@@ -769,6 +786,17 @@ impl Editor {
                     ),
                 ]),
             ),
+            Group::new(
+                "Accessibility",
+                Shape::Large,
+                tools([explorer(
+                    Icon::Path(icons::ACCESSIBILITY),
+                    "Check Accessibility",
+                    "Find what makes the page hard to read with a screen reader or low vision, \
+                     and how to fix it",
+                    ExplorerTab::Accessibility,
+                )]),
+            ),
         ]
     }
 
@@ -851,6 +879,20 @@ impl Editor {
                     .active(self.mode == Mode::Source)
                     .labeled(),
                 ]),
+            ),
+            Group::new(
+                "Syntax",
+                Shape::Large,
+                tools([Tool::new(
+                    Icon::Path(icons::MARKDOWN),
+                    "Markdown Syntax",
+                    "Show or hide the Markdown that SharePoint knowledge base pages support \
+                     (in the Markdown view)",
+                    Command::ToggleSyntax,
+                )
+                .enabled(self.mode == Mode::Source)
+                .active(self.syntax_shown())
+                .labeled()]),
             ),
             Group::new(
                 "Zoom",
@@ -985,7 +1027,12 @@ fn classic_group(context: &mut ViewContext<Editor>, group: Group) -> Item {
                 menu.extend(item.menu);
                 views.push(item.view);
             }
-            views = vec![row_of(views)];
+            // The full height, so a box alone in its group (Styles) is centered as one beside
+            // large buttons is.
+            views = vec![Grid::new()
+                .height(CLASSIC_HEIGHT)
+                .children((row_of(views),))
+                .into()];
         }
         Shape::Rows => {
             let controls: Vec<Item> = group
@@ -1021,9 +1068,10 @@ fn classic_group(context: &mut ViewContext<Editor>, group: Group) -> Item {
         }
     }
     let width = f64::max(width, text_width(group.name, 11.0)) + 8.0;
+    // Every group's controls start at the top, so they line up from group to group.
     let content = StackPanel::new()
         .spacing(2.0)
-        .vertical_alignment(VerticalAlignment::Center)
+        .vertical_alignment(VerticalAlignment::Top)
         .keyed_children(
             views
                 .into_iter()
@@ -1146,6 +1194,9 @@ fn large_tool(context: &mut ViewContext<Editor>, tool: Tool) -> Item {
     let view = tool_button(context, &tool)
         .min_width(56.0)
         .height(CLASSIC_HEIGHT)
+        // From the top, not centered: icons and names line up across the ribbon whether a name
+        // has one line or two.
+        .vertical_content_alignment(VerticalAlignment::Top)
         .content(
             StackPanel::new()
                 .spacing(4.0)

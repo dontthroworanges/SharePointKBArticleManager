@@ -3,6 +3,7 @@
 //! SharePoint Article Manager: a native, Word-style editor for SharePoint Knowledge Base
 //! Markdown pages.
 
+mod accessibility;
 mod app;
 mod bridge;
 mod docx;
@@ -11,7 +12,9 @@ mod fonts;
 mod html;
 mod log;
 mod markdown;
+mod odt;
 mod pandoc;
+mod pdf_ua;
 mod themes;
 mod webview;
 mod winui;

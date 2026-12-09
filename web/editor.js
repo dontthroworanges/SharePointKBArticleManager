@@ -1247,7 +1247,13 @@ function select(from, to, ratio) {
     const size = editor.state.doc.content.size;
     from = Math.max(0, Math.min(from, size));
     to = Math.max(from, Math.min(to, size));
-    editor.chain().setTextSelection({ from, to }).run();
+    // A whole picture or table is selected as one, as a click on it would.
+    const node = editor.state.doc.nodeAt(from);
+    if (node && !node.isText && !node.isTextblock && from + node.nodeSize === to) {
+      editor.chain().setNodeSelection(from).run();
+    } else {
+      editor.chain().setTextSelection({ from, to }).run();
+    }
     editor.view.focus();
     setCurrentMatch(matches.find((m) => m.from === from && m.to === to) || null);
     top = editor.view.coordsAtPos(from).top;
@@ -1385,6 +1391,56 @@ function textBlocks() {
     return false;
   });
   return blocks;
+}
+
+// ---------------------------------------------------------------- accessibility
+
+/** What Review › Check Accessibility looks at (see `page_parts` in src/accessibility.rs):
+ * headings, pictures, links and tables, at their positions, and Markdown kept as written, for
+ * the pictures and links in it. A heading's range is its text; the others' their node. */
+function accessibilityParts() {
+  const parts = [];
+  editor.state.doc.descendants((node, pos) => {
+    const whole = { from: pos, to: pos + node.nodeSize };
+    switch (node.type.name) {
+      case 'heading':
+        parts.push({ kind: 'heading', level: node.attrs.level, text: node.textContent, from: pos + 1, to: pos + node.nodeSize - 1 });
+        break;
+      case 'media':
+        parts.push({ kind: 'picture', attributes: node.attrs.attributes || [], ...whole });
+        return false;
+      case 'table': {
+        const header = [];
+        node.firstChild?.forEach((cell) => header.push(cell.textContent));
+        parts.push({ kind: 'table', header, ...whole });
+        return true;
+      }
+      case 'rawBlock':
+      case 'rawInline':
+        parts.push({ kind: 'raw', markdown: node.attrs.markdown || '', ...whole });
+        return false;
+      default:
+        break;
+    }
+    if (!node.isTextblock) return true;
+    // Next to each other, text with the same link is one link.
+    let link = null;
+    node.forEach((child, offset) => {
+      const at = pos + 1 + offset;
+      const mark = child.isText && child.marks.find((m) => m.type.name === 'link' || m.type.name === 'pageLink');
+      const href = mark ? (mark.type.name === 'link' ? mark.attrs.href : mark.attrs.page) || '' : null;
+      if (link && href !== null && href === link.href && link.to === at) {
+        link.text += child.text;
+        link.to = at + child.nodeSize;
+        return;
+      }
+      if (link) parts.push(link);
+      link = href === null ? null : { kind: 'link', text: child.text, href, from: at, to: at + child.nodeSize };
+    });
+    if (link) parts.push(link);
+    return true;
+  });
+  return parts;
 }
 
 /** What was last sent to be checked, and by which request. */
@@ -1614,6 +1670,10 @@ host?.addEventListener('message', (event) => {
         checked = { id: message.id, content: searchable() };
         if (mode === 'source') reply.markdown = source.value;
         else reply.blocks = editor ? textBlocks() : [];
+      }
+      else if (message.what === 'accessibility') {
+        if (mode === 'source') reply.markdown = source.value;
+        else reply.parts = editor ? accessibilityParts() : [];
       }
       else reply.doc = editor ? editor.getJSON() : null;
       post(reply);

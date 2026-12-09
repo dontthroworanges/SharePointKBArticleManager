@@ -1,5 +1,5 @@
 //! Pandoc, which the user installs: finding it, checking its version, and having it turn a page
-//! into a Word document or HTML.
+//! into a Word or OpenDocument document or HTML, and a Word document into a page.
 //!
 //! Pandoc is run by its full path, without a shell or a console window, with a time limit, and in
 //! its sandbox, where it reads only the files it is told of. The page goes to it as JSON (see
@@ -177,8 +177,14 @@ pub fn export(
     let download = crate::download::get;
     let (document, notes) = match format {
         ExportFormat::Word => {
-            let (document, notes) = convert(pandoc, markdown, download)?;
+            let (document, notes) = convert(pandoc, format, markdown, download)?;
             let document = crate::docx::finish(&document, theme, &crate::fonts::is_installed)
+                .map_err(|error| format!("Pandoc's document could not be read: {error}"))?;
+            (document, notes)
+        }
+        ExportFormat::OpenDocument => {
+            let (document, notes) = convert(pandoc, format, markdown, download)?;
+            let document = crate::odt::finish(&document, theme)
                 .map_err(|error| format!("Pandoc's document could not be read: {error}"))?;
             (document, notes)
         }
@@ -194,6 +200,176 @@ pub fn export(
     Ok(notes)
 }
 
+/// A Word document read as a page, and what to know about how it was read.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub document: crate::markdown::Document,
+    pub notes: Notes,
+}
+
+/// Reads the Word document at `source` as a page. Its pictures are saved in a folder of their
+/// own beside it (see `pictures_folder`), and the page's pictures point there.
+pub fn import(pandoc: &Pandoc, source: &Path) -> Result<Import, String> {
+    let folder = Folder::new().map_err(|error| format!("No room to work in: {error}"))?;
+    // Pandoc reads only files named to it, in the folder it works in.
+    std::fs::copy(source, folder.0.join(IMPORT_FILE)).map_err(|error| {
+        const SHARING_VIOLATION: i32 = 32;
+        if error.raw_os_error() == Some(SHARING_VIOLATION) {
+            "The file is open in another program. Close it there and import again.".to_string()
+        } else {
+            format!("The file could not be read: {error}")
+        }
+    })?;
+    let arguments = [
+        "--from=docx",
+        "--to=json",
+        "--sandbox",
+        &format!("--extract-media={EXTRACTED}"),
+        IMPORT_FILE,
+    ];
+    let output = run(&pandoc.path, &arguments, &folder.0, &[], EXPORT_TIME)?;
+    let json: Value = serde_json::from_slice(&output.bytes)
+        .map_err(|_| "Pandoc did not return a document.".to_string())?;
+
+    let mut saved = Pictures::new(source);
+    let imported = crate::markdown::from_pandoc(&json, &mut |target| saved.save(&folder.0, target));
+    // Written and read as a page is, so that what is shown is what will be saved.
+    let markdown = crate::markdown::serialize(&imported.document);
+    let document = crate::markdown::parse(&markdown);
+
+    let mut notes = saved.notes();
+    let unnamed = document
+        .blocks
+        .iter()
+        .filter(|block| {
+            matches!(block, crate::markdown::Block::Media(media) if media.alt_text().is_empty())
+        })
+        .count();
+    if unnamed > 0 {
+        notes.push(match unnamed {
+            1 => "A picture has no alt text: add it before you publish.".to_string(),
+            _ => format!("{unnamed} pictures have no alt text: add it before you publish."),
+        });
+    }
+    notes.extend(imported.notes);
+    notes.extend(warnings(&output.errors));
+    Ok(Import { document, notes })
+}
+
+/// The name a document to import has where Pandoc reads it, and the folder its pictures go to.
+const IMPORT_FILE: &str = "document.docx";
+const EXTRACTED: &str = "pictures";
+
+/// The pictures of a document being imported, saved beside it.
+struct Pictures {
+    source: PathBuf,
+    /// The folder they are saved in, once there is one, and its name.
+    folder: Option<(PathBuf, String)>,
+    saved: usize,
+    problems: Notes,
+}
+
+impl Pictures {
+    fn new(source: &Path) -> Self {
+        Self {
+            source: source.to_path_buf(),
+            folder: None,
+            saved: 0,
+            problems: Notes::new(),
+        }
+    }
+
+    /// Saves the picture Pandoc saved at `target`, and gives its address on the page: its place
+    /// beside the document.
+    fn save(&mut self, work: &Path, target: &str) -> String {
+        let name = Path::new(target)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let inside = target
+            .strip_prefix(&format!("{EXTRACTED}/"))
+            .is_some_and(|rest| {
+                !rest
+                    .split(['/', '\\'])
+                    .any(|part| part == ".." || part.is_empty())
+            });
+        if !inside || name.is_empty() {
+            self.problems.push(format!("A picture could not be found in the document ({target})."));
+            return String::new();
+        }
+        let (folder, folder_name) = match &self.folder {
+            Some(folder) => folder.clone(),
+            None => match pictures_folder(&self.source) {
+                Ok(folder) => {
+                    self.folder = Some(folder.clone());
+                    folder
+                }
+                Err(error) => {
+                    self.problems
+                        .push(format!("The pictures could not be saved: {error}"));
+                    return String::new();
+                }
+            },
+        };
+        if let Err(error) = std::fs::copy(work.join(target), folder.join(&name)) {
+            self.problems.push(format!("{name} could not be saved: {error}"));
+            return String::new();
+        }
+        self.saved += 1;
+        let extension = Path::new(&name)
+            .extension()
+            .map(|end| end.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(extension.as_str(), "emf" | "wmf" | "tif" | "tiff") {
+            self.problems.push(format!(
+                "{name} is a kind of picture web pages cannot show ({}): save it as a PNG \
+                 before you upload it.",
+                extension.to_ascii_uppercase()
+            ));
+        }
+        format!("{folder_name}/{name}")
+    }
+
+    fn notes(self) -> Notes {
+        let mut notes = Notes::new();
+        if let Some((folder, _)) = &self.folder
+            && self.saved > 0
+        {
+            let what = match self.saved {
+                1 => "Its picture was".to_string(),
+                count => format!("Its {count} pictures were"),
+            };
+            notes.push(format!(
+                "{what} saved to {}. SharePoint shows only pictures it can reach: upload them, \
+                 then edit each picture on the page to give it its uploaded address.",
+                folder.display()
+            ));
+        }
+        notes.extend(self.problems);
+        notes
+    }
+}
+
+/// A new folder beside `source` for its pictures, named after it ("Policy pictures", or with a
+/// number if there is one by that name already), and its name.
+fn pictures_folder(source: &Path) -> Result<(PathBuf, String), String> {
+    let parent = source.parent().ok_or("the document is in no folder")?;
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    for number in 1..1000 {
+        let name = match number {
+            1 => format!("{stem} pictures"),
+            _ => format!("{stem} pictures ({number})"),
+        };
+        let folder = parent.join(&name);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok((folder, name)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("there are too many folders of that name".into())
+}
+
 /// Writes an exported file.
 pub fn write_file(target: &Path, document: &[u8]) -> Result<(), String> {
     std::fs::write(target, document).map_err(|error| {
@@ -206,9 +382,10 @@ pub fn write_file(target: &Path, document: &[u8]) -> Result<(), String> {
     })
 }
 
-/// The page as a Word document, with its pictures got by `download`.
+/// The page as a Word or OpenDocument document, with its pictures got by `download`.
 fn convert(
     pandoc: &Pandoc,
+    format: ExportFormat,
     markdown: &str,
     download: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<(Vec<u8>, Notes), String> {
@@ -217,14 +394,17 @@ fn convert(
         std::fs::write(folder.0.join(name), bytes)
             .map_err(|error| format!("A temporary file could not be written: {error}"))
     };
-    write("reference.docx", REFERENCE)?;
+    let word = format == ExportFormat::Word;
+    if word {
+        write("reference.docx", REFERENCE)?;
+    }
 
     let mut notes = Notes::new();
     let mut files = HashMap::new();
     for address in pictures(markdown) {
         let picture = download(&address).and_then(|bytes| match picture_kind(&bytes) {
             Some(kind) => Ok((bytes, kind)),
-            None => Err("it is not a picture Word can show".to_string()),
+            None => Err("it is not a picture a document can show".to_string()),
         });
         match picture {
             Ok((bytes, kind)) => {
@@ -237,21 +417,21 @@ fn convert(
         }
     }
 
-    let mut arguments: Vec<String> = [
-        "--from=json",
-        "--to=docx",
-        "--sandbox",
-        "--reference-doc=reference.docx",
-        "--output=-",
-    ]
-    .map(String::from)
-    .to_vec();
-    // The sandbox holds only the files named in options. Fonts for an e-book, which a Word
-    // document takes no notice of, are the option for any number of them.
+    let mut arguments: Vec<String> = ["--from=json", "--sandbox", "--output=-"]
+        .map(String::from)
+        .to_vec();
+    if word {
+        arguments.extend(["--to=docx", "--reference-doc=reference.docx"].map(String::from));
+    } else {
+        // Pandoc's own styles, which `odt::finish` gives the theme's text.
+        arguments.push("--to=odt".into());
+    }
+    // The sandbox holds only the files named in options. Fonts for an e-book, which a Word or
+    // OpenDocument document takes no notice of, are the option for any number of them.
     let names = files.values().map(|file| &file.name);
     arguments.extend(names.map(|name| format!("--epub-embed-font={name}")));
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let json = to_pandoc(markdown, ExportFormat::Word, &files).to_string();
+    let json = to_pandoc(markdown, format, &files).to_string();
     let output = run(
         &pandoc.path,
         &arguments,
@@ -260,9 +440,9 @@ fn convert(
         EXPORT_TIME,
     )?;
     notes.extend(warnings(&output.errors));
-    // A Word document is a ZIP file.
+    // Both are ZIP files.
     if !output.bytes.starts_with(b"PK") {
-        return Err("Pandoc did not return a Word document.".into());
+        return Err("Pandoc did not return a document.".into());
     }
     Ok((output.bytes, notes))
 }
@@ -585,6 +765,57 @@ mod tests {
         assert_eq!(shown_size((1376, 100)), (688, 50));
     }
 
+    /// Each sample, exported to Word and imported again, has the same headings, and its picture
+    /// saved beside the Word document. `KB_IMPORT` names another Word document to import, and
+    /// `KB_EXPORT_FOLDER` a folder for what is imported, to look at. Needs Pandoc, as below.
+    #[test]
+    #[ignore = "needs Pandoc"]
+    fn word_documents_are_imported() {
+        let chosen = std::env::var_os("KB_PANDOC").map(PathBuf::from);
+        let pandoc = find(chosen.as_deref()).expect("Pandoc");
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\
+            \0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82";
+        let work = Folder::new().unwrap();
+        // An empty heading (in the accessibility sample) is a paragraph with nothing in it.
+        let headings = |markdown: &str| -> Vec<(u8, String)> {
+            crate::markdown::headings(markdown)
+                .into_iter()
+                .filter(|heading| !heading.text.is_empty())
+                .map(|heading| (heading.level, heading.text))
+                .collect()
+        };
+        let keep = |name: &str, markdown: &str| {
+            if let Some(folder) = std::env::var_os("KB_EXPORT_FOLDER") {
+                std::fs::write(Path::new(&folder).join(name), markdown).unwrap();
+            }
+        };
+        for sample in std::fs::read_dir("samples").unwrap() {
+            let path = sample.unwrap().path();
+            let markdown = std::fs::read_to_string(&path).unwrap();
+            let (document, _) =
+                convert(&pandoc, ExportFormat::Word, &markdown, |_| Ok(png.to_vec())).expect("export");
+            let source = work.0.join(path.with_extension("docx").file_name().unwrap());
+            std::fs::write(&source, document).unwrap();
+            let import = import(&pandoc, &source).expect("import");
+            let back = crate::markdown::serialize(&import.document);
+            assert_eq!(headings(&back), headings(&markdown), "{}:\n{back}", path.display());
+            let stem = source.file_stem().unwrap().to_string_lossy().into_owned();
+            for address in crate::markdown::pictures(&back) {
+                assert!(address.starts_with(&format!("{stem} pictures/")), "{address}");
+                assert!(work.0.join(&address).is_file(), "{address}");
+            }
+            keep(&format!("{stem}.imported.md"), &back);
+            // Saved and read again, it is the same page.
+            assert_eq!(crate::markdown::serialize(&crate::markdown::parse(&back)), back);
+        }
+        if let Some(other) = std::env::var_os("KB_IMPORT").map(PathBuf::from) {
+            let import = import(&pandoc, &other).expect("import");
+            let back = crate::markdown::serialize(&import.document);
+            println!("{back}\n{:#?}", import.notes);
+            keep("imported.md", &back);
+        }
+    }
+
     /// Needs Pandoc, which the machines that build the app do not have: run it with
     /// `cargo test -- --ignored`. `KB_PANDOC` is the one to test, if not the installed one.
     #[test]
@@ -599,13 +830,20 @@ mod tests {
             let path = sample.unwrap().path();
             let markdown = std::fs::read_to_string(&path).unwrap();
             let (document, notes) =
-                convert(&pandoc, &markdown, |_| Ok(png.to_vec())).expect("export");
+                convert(&pandoc, ExportFormat::Word, &markdown, |_| Ok(png.to_vec())).expect("export");
             assert!(notes.is_empty(), "{}: {notes:?}", path.display());
+            let (odt, notes) = convert(&pandoc, ExportFormat::OpenDocument, &markdown, |_| {
+                Ok(png.to_vec())
+            })
+            .expect("OpenDocument");
+            assert!(notes.is_empty(), "{}: {notes:?}", path.display());
+            let odt = crate::odt::finish(&odt, &Theme::sharepoint()).expect("finished");
             if let Some(folder) = std::env::var_os("KB_EXPORT_FOLDER") {
                 let name = path.with_extension("docx");
                 let target = Path::new(&folder).join(name.file_name().unwrap());
                 let document = crate::docx::finish(&document, &Theme::sharepoint(), &crate::fonts::is_installed).unwrap();
                 std::fs::write(&target, document).unwrap();
+                std::fs::write(target.with_extension("odt"), &odt).unwrap();
                 let html =
                     convert_html(&pandoc, ExportFormat::Html, &markdown, |_| Ok(png.to_vec())).expect("HTML");
                 assert!(html.1.is_empty(), "{:?}", html.1);
@@ -620,7 +858,8 @@ mod tests {
         }
         // A picture that cannot be had is a link, and the rest is exported.
         let source = "![a](https://x/a.png)\n\nText";
-        let (_, notes) = convert(&pandoc, source, |_| Err("gone".into())).expect("export");
+        let (_, notes) =
+            convert(&pandoc, ExportFormat::Word, source, |_| Err("gone".into())).expect("export");
         assert_eq!(notes, ["https://x/a.png is a link instead: gone."]);
         let (html, notes) =
             convert_html(&pandoc, ExportFormat::Pdf, source, |_| Err("gone".into())).expect("HTML");

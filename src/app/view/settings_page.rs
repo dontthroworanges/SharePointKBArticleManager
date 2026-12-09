@@ -126,6 +126,17 @@ impl Editor {
                      in place of \"(Unsaved)\".",
                     toggle(self.options.unsaved_badge, context.callback(Msg::UnsavedBadge)),
                 ),
+                section("Themes"),
+                self.default_theme_card(context),
+                card(
+                    "Ask before applying a document theme",
+                    "Applying a theme in Document Properties saves the document. Shows a \
+                     message saying so first.",
+                    toggle(
+                        self.options.ask_document_theme,
+                        context.callback(Msg::AskDocumentTheme),
+                    ),
+                ),
                 section("Export"),
                 self.pandoc_card(context),
                 self.get_pandoc_card(context),
@@ -225,6 +236,39 @@ impl Editor {
 const THEME_CONTROL_WIDTH: f64 = 260.0;
 
 impl Editor {
+    /// Settings › Options › Default theme, with a link to the Theme Manager, where themes are
+    /// made and changed.
+    fn default_theme_card(&self, context: &mut ViewContext<Self>) -> View {
+        let (choices, index) = self.default_theme_choices();
+        let chooser = ComboBox::new()
+            .items_source(choices)
+            .selected_index(Some(index))
+            .on_selection_changed(context.callback(Msg::DefaultTextTheme))
+            .width(THEME_CONTROL_WIDTH)
+            .into();
+        let link = HyperlinkButton::new()
+            .on_click(context.message(Msg::Command(Command::ThemeManager)))
+            .content("Edit themes in Theme Manager")
+            .into();
+        StackPanel::new()
+            .spacing(4.0)
+            .children((
+                card(
+                    "Default theme",
+                    "The theme used when the app opens without a document. A document that \
+                     names its own theme in Document Properties uses that one instead. This is \
+                     not saved in any document.",
+                    chooser,
+                ),
+                card(
+                    "Theme Manager",
+                    "Make, change, import and export the themes to choose from.",
+                    link,
+                ),
+            ))
+            .into()
+    }
+
     /// Settings › Theme Manager: the theme in use, the themes to choose from and what can be
     /// done with them, then a section for each style the theme has.
     fn themes_page(&self, context: &mut ViewContext<Self>) -> View {

@@ -68,6 +68,8 @@ pub struct Settings {
     pub document_editor: bool,
     /// Settings › Options: show unsaved changes as a badge in the title bar.
     pub unsaved_badge: bool,
+    /// Settings › Options: Apply in Document Properties › Theme without asking first.
+    pub no_document_theme_warning: bool,
     /// Settings › Options: blank room kept below the caret, in percent of the window.
     pub cursor_space: Option<u8>,
     /// Settings › Options: Normal text's size in the visual editor, in points.
@@ -111,6 +113,7 @@ impl Settings {
             heading_styles,
             document_editor,
             unsaved_badge,
+            no_document_theme_warning,
             cursor_space,
             paragraph_size,
             pandoc
@@ -144,6 +147,7 @@ impl Settings {
                 "heading_styles" => settings.heading_styles = value == "1",
                 "document_editor" => settings.document_editor = value == "1",
                 "unsaved_badge" => settings.unsaved_badge = value == "1",
+                "no_document_theme_warning" => settings.no_document_theme_warning = value == "1",
                 "cursor_space" => settings.cursor_space = value.parse().ok(),
                 "paragraph_size" => settings.paragraph_size = value.parse().ok(),
                 "pandoc" => settings.pandoc = Some(value.to_string()),
@@ -171,6 +175,10 @@ impl Settings {
         text += &format!("heading_styles={}\n", u8::from(self.heading_styles));
         text += &format!("document_editor={}\n", u8::from(self.document_editor));
         text += &format!("unsaved_badge={}\n", u8::from(self.unsaved_badge));
+        text += &format!(
+            "no_document_theme_warning={}\n",
+            u8::from(self.no_document_theme_warning)
+        );
         if let Some(space) = self.cursor_space {
             text += &format!("cursor_space={space}\n");
         }
@@ -277,6 +285,7 @@ mod tests {
             heading_styles: true,
             document_editor: true,
             unsaved_badge: true,
+            no_document_theme_warning: true,
             cursor_space: Some(25),
             paragraph_size: Some(11.25),
             pandoc: Some(r"C:\My Tools\pandoc=3\pandoc.exe".into()),

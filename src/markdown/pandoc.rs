@@ -20,6 +20,8 @@ pub const API_VERSION: [u64; 2] = [1, 23];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExportFormat {
     Word,
+    /// OpenDocument Text (.odt), as LibreOffice and others write.
+    OpenDocument,
     Html,
     Pdf,
 }
@@ -110,8 +112,9 @@ pub fn to_pandoc(
 
 /// The document's properties. Pandoc keeps those it does not know as custom properties.
 fn metadata(properties: &Properties, has_title: bool) -> Value {
-    /// What Pandoc would print on the page or take as a setting, and the app's own dictionary.
-    const NOT_PROPERTIES: [&str; 19] = [
+    /// What Pandoc would print on the page or take as a setting, and the app's own properties:
+    /// the dictionary (also as it was named before) and the theme.
+    const NOT_PROPERTIES: [&str; 21] = [
         "abstract",
         "abstract-title",
         "author",
@@ -123,6 +126,8 @@ fn metadata(properties: &Properties, has_title: bool) -> Value {
         "header-includes",
         "include-after",
         "include-before",
+        "kbarticlemanagerdictionary",
+        "kbarticlemanagertheme",
         "lang",
         "link-citations",
         "lof",
@@ -476,7 +481,7 @@ fn is_beside(address: &str) -> bool {
 }
 
 /// As `VIDEO` in `web/editor.js`.
-fn is_video(address: &str) -> bool {
+pub fn is_video(address: &str) -> bool {
     let lower = address.to_ascii_lowercase();
     let path = lower.split(['?', '#']).next().unwrap_or_default();
     [".mp4", ".webm", ".mov", ".m4v", ".avi", ".wmv"]
@@ -677,11 +682,12 @@ mod tests {
         let meta = |source: &str| {
             to_pandoc(source, ExportFormat::Word, &HashMap::new())["meta"].take()
         };
-        let front = "---\ntitle: 'It''s'\nowner: IT\nDictionary: Contoso\n---\n\n";
+        let front = "---\ntitle: 'It''s'\nowner: IT\nKBArticleManagerDictionary: Contoso\nKBArticleManagerTheme: Blue\n---\n\n";
         let untitled = meta(&format!("{front}Text"));
         assert_eq!(untitled["title"]["c"], "It's");
         assert_eq!(untitled["owner"]["c"], "IT");
-        assert!(untitled.get("Dictionary").is_none());
+        assert!(untitled.get("KBArticleManagerDictionary").is_none());
+        assert!(untitled.get("KBArticleManagerTheme").is_none());
         assert!(meta(&format!("{front}# Page")).get("title").is_none());
     }
 }

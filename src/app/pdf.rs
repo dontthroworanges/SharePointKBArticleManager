@@ -19,13 +19,15 @@ const STEP_TIME: Duration = Duration::from_secs(60);
 /// A parent for windows that are never shown (HWND_MESSAGE).
 const MESSAGE_ONLY: u64 = -3i64 as u64;
 
-/// The page's HTML, to be printed, and what was left out of it.
-pub type Prepared = (Arc<Folder>, Notes);
+/// The page's HTML, to be printed, what was left out of it, and its title.
+pub type Prepared = (Arc<Folder>, Notes, String);
 
 /// A PDF being made.
 pub struct Printing {
     target: PathBuf,
     notes: Notes,
+    /// For its metadata: the title of the HTML, which Chromium gives the PDF too.
+    title: String,
     /// Where the HTML is; it goes when the PDF is done.
     folder: Arc<Folder>,
     view: Option<CoreWebView2Controller>,
@@ -51,8 +53,12 @@ impl Editor {
     ) {
         let theme = self.themes.active();
         self.exporting = Some(context.spawn_background(move |_| {
+            // As crate::html::document has it.
+            let title = crate::markdown::about(&markdown).title.unwrap_or_else(|| {
+                target.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            });
             let prepared = pandoc::print_html(&pandoc, &markdown, &theme, &target)
-                .map(|(folder, notes)| (Arc::new(folder), notes));
+                .map(|(folder, notes)| (Arc::new(folder), notes, title));
             Msg::PdfPrepared(target, prepared)
         }));
     }
@@ -64,13 +70,14 @@ impl Editor {
         prepared: Result<Prepared, String>,
         context: &ComponentContext<Self>,
     ) {
-        let (folder, notes) = match prepared {
+        let (folder, notes, title) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => return self.exported(target, Err(error)),
         };
         self.printing = Some(Printing {
             target,
             notes,
+            title,
             folder,
             view: None,
             _events: Vec::new(),
@@ -140,11 +147,27 @@ impl Editor {
         if let Err(error) = started {
             return self.pdf_failed(format!("it could not be printed: {error}"));
         }
-        let (target, notes) = (printing.target.clone(), printing.notes.clone());
+        let (target, mut notes) = (printing.target.clone(), printing.notes.clone());
+        let title = printing.title.clone();
+        let folder = printing.folder.clone();
         self.exporting = Some(context.spawn_background(move |_| {
             let result = wait(&receiver)
                 .and_then(|reply| read_pdf(&reply))
-                .and_then(|pdf| pandoc::write_file(&target, &pdf))
+                .and_then(|pdf| {
+                    // The text of each link, to describe it in the PDF.
+                    let html = std::fs::read_to_string(folder.path().join(pandoc::PRINT_FILE));
+                    let links = crate::pdf_ua::link_texts(&html.unwrap_or_default());
+                    // A PDF that falls short is still the page: it is kept, and the user told.
+                    notes.extend(crate::pdf_ua::problems(&pdf));
+                    let finished = crate::pdf_ua::finish(&pdf, &title, &links);
+                    let pdf = finished.unwrap_or_else(|reason| {
+                        notes.push(format!(
+                            "The PDF is tagged, but not marked as PDF/UA, because {reason}."
+                        ));
+                        pdf
+                    });
+                    pandoc::write_file(&target, &pdf)
+                })
                 .map(|()| notes);
             Msg::Exported(target, result)
         }));

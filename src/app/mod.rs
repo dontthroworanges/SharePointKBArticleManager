@@ -8,9 +8,11 @@
 mod cloud;
 mod default_app;
 mod dictionary;
+mod document_theme;
 mod export;
 mod file_info;
 mod heading_menu;
+mod import;
 mod heading_selection;
 mod keys;
 mod page;
@@ -24,6 +26,7 @@ mod text_themes;
 mod theme;
 mod view;
 
+use crate::accessibility::Fix;
 use crate::bridge;
 use crate::markdown::*;
 use serde_json::{Value, json};
@@ -164,6 +167,8 @@ pub enum Command {
     ClearRecent,
     Save,
     SaveAs,
+    /// File › Import: a Word document as a new page.
+    Import,
     /// File › Export As: a copy of the page in another format.
     Export(ExportFormat),
     /// File › Rename: rename the open file where it is.
@@ -189,6 +194,8 @@ pub enum Command {
     /// File › Document Properties: Settings › Document Properties.
     Properties,
     ToggleNavigation,
+    /// View › Markdown Syntax: show or hide the syntax pane, in the Markdown view only.
+    ToggleSyntax,
     /// Open the Document Editor on its Find or Replace tab (Ctrl+F, Ctrl+H).
     Search(ExplorerTab),
     Zoom(Zoom),
@@ -206,8 +213,9 @@ pub enum Command {
 }
 
 /// The formats in File › Export As: label and format.
-pub const EXPORT_FORMATS: [(&str, ExportFormat); 3] = [
+pub const EXPORT_FORMATS: [(&str, ExportFormat); 4] = [
     ("Microsoft Word (.docx)", ExportFormat::Word),
+    ("OpenDocument Text (.odt)", ExportFormat::OpenDocument),
     ("PDF (.pdf)", ExportFormat::Pdf),
     ("Web Page (.html)", ExportFormat::Html),
 ];
@@ -240,8 +248,13 @@ pub enum DialogKind {
     PandocMissing(Option<String>),
     /// The page was exported to this file; the fields are what to know about it.
     Exported(PathBuf),
+    /// This Word document was imported; the fields are what to know about it.
+    Imported(PathBuf),
     /// Settings › Theme Manager › Delete: the theme of this name, after asking.
     DeleteTheme(String),
+    /// Document Properties › Theme › Apply: name this theme in the document (None: no theme)
+    /// and save it, after saying so. The field is "1" once "Don't show this again" is checked.
+    ApplyDocumentTheme(Option<String>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -249,6 +262,8 @@ pub enum Pending {
     Open,
     /// Open this file (File › Open recent).
     OpenFile(PathBuf),
+    /// File › Import: choose a Word document and import it.
+    Import,
     Close,
     /// Run one of OneDrive's commands on the file, once it is saved.
     Cloud(cloud::Action),
@@ -284,6 +299,11 @@ pub enum Msg {
     RemoveProperty(usize),
     /// Document Properties › Edit Dictionary.
     EditDictionary,
+    /// Document Properties › Theme: by index in its list, where None comes first, then the
+    /// themes of `themes::Library::all`.
+    DocumentTheme(Option<usize>),
+    /// Document Properties › Theme › Apply: put the theme chosen in the document, and use it.
+    ApplyDocumentTheme,
     RawProperties(String),
     DialogField(usize, String),
     DialogClosed(ContentDialogResult),
@@ -342,6 +362,10 @@ pub enum Msg {
     SpellIgnoreAll(usize),
     /// Apply the chosen (or first) suggestion to every misspelling that has one.
     SpellApplyAll,
+    /// The Accessibility pane: check the page again, go to an issue, or fix it.
+    AccessibilityCheck,
+    AccessibilityGoTo(usize),
+    AccessibilityFix(usize),
     NextMatch,
     PreviousMatch,
     ReplaceOne,
@@ -361,6 +385,11 @@ pub enum Msg {
     DocumentEditor(bool),
     /// Settings › Options › Unsaved badge.
     UnsavedBadge(bool),
+    /// Settings › Options › Ask before applying a document theme.
+    AskDocumentTheme(bool),
+    /// Settings › Theme Manager › Default theme: by index in its list, where "Last used" comes
+    /// first, then the themes of `themes::Library::all`.
+    DefaultTextTheme(Option<usize>),
     /// The "Saved" tag has shown for long enough.
     HideSavedTag,
     /// Settings › Options › Space below the cursor, by index in `CURSOR_SPACES`.
@@ -401,6 +430,12 @@ pub enum Msg {
     PdfLoaded(Result<(), String>),
     /// The page was exported to this file, or why it was not.
     Exported(PathBuf, Result<crate::pandoc::Notes, String>),
+    /// This Word document was read, with the Pandoc found to read it, or why it was not.
+    Imported(
+        PathBuf,
+        Result<crate::pandoc::Pandoc, crate::pandoc::Missing>,
+        Option<Result<crate::pandoc::Import, String>>,
+    ),
     /// Settings › Options › Pandoc: look for it, the results of that (by number), choose where
     /// it is, find it again without that, copy the command that installs it, get it.
     CheckPandoc,
@@ -430,6 +465,8 @@ enum Purpose {
     ToVisual,
     /// Check its prose for spelling.
     Spelling,
+    /// Check its parts for accessibility.
+    Accessibility,
     /// Add this word to the dictionary in the Markdown view's front matter.
     AddToDictionary(String),
     /// Show the dictionary in the Markdown view's front matter in its dialog.
@@ -509,6 +546,8 @@ pub struct Options {
     pub document_editor: bool,
     /// Show unsaved changes as a badge in the title bar, rather than "(Unsaved)".
     pub unsaved_badge: bool,
+    /// Ask, before Document Properties › Theme › Apply, as it saves the document.
+    pub ask_document_theme: bool,
     /// Blank page kept below the caret while typing, in percent of the window's height.
     pub cursor_space: u8,
 }
@@ -559,6 +598,11 @@ pub struct Editor {
     pub(super) exporting: Option<ComponentTask>,
     /// The PDF it is making.
     printing: Option<pdf::Printing>,
+    /// File › Import: the Word document to read once the message is handled, the reading under
+    /// way, and the folder of the last one read (where Save looks first for a page never saved).
+    import_request: Option<PathBuf>,
+    pub(super) importing: Option<ComponentTask>,
+    import_folder: Option<PathBuf>,
     /// Settings › Theme Manager: the text themes and the one in use; as last saved; the name
     /// being typed for the theme in use (kept even while it cannot be used); and the style
     /// whose controls are open.
@@ -566,6 +610,9 @@ pub struct Editor {
     themes_saved: std::cell::RefCell<crate::themes::Library>,
     pub(super) theme_name: String,
     pub(super) theme_style_open: Option<usize>,
+    /// Document Properties › Theme: the choice in the list (see `Msg::DocumentTheme`), until
+    /// Apply puts it in the document.
+    pub(super) document_theme_choice: Option<usize>,
     properties: Properties,
     /// The WebView2 the page runs in, and the channel to it.
     pub(super) web: ElementRef<WebView2>,
@@ -610,6 +657,8 @@ pub struct Editor {
     /// The Settings page, when it is showing over the window, and its category.
     pub(super) settings: Option<SettingsCategory>,
     show_navigation: bool,
+    /// View › Markdown Syntax: the pane on the right, which shows only in the Markdown view.
+    show_syntax: bool,
     /// The Document Editor's width, set by dragging its right edge.
     navigation_width: f64,
     /// While the edge is dragged: where the drag started (window x) and the width then.
@@ -633,6 +682,10 @@ pub struct Editor {
     /// Where the cursor is, for highlighting the current heading.
     caret: Option<i32>,
     explorer_tab: ExplorerTab,
+    /// What the last accessibility check found; `None` until the first one is done.
+    pub(super) accessibility: Option<Rc<Vec<crate::accessibility::Issue>>>,
+    /// The request for the page's parts that the next accessibility result comes from.
+    last_accessibility_check: u64,
     query: String,
     replacement: String,
     match_case: bool,
@@ -773,6 +826,8 @@ pub enum ExplorerTab {
     Replace,
     /// Every misspelling in the page, with suggestions.
     Spelling,
+    /// What in the page is hard to read with assistive technology (see `crate::accessibility`).
+    Accessibility,
 }
 
 /// One search result, at page positions (in the Markdown view, offsets in its text).
@@ -837,7 +892,11 @@ impl Component for Editor {
     fn create(path: &Option<PathBuf>, context: &ComponentContext<Self>) -> Self {
         let saved = settings::Settings::load();
         // Before themes, Settings › Options had the size of normal text.
-        let themes = crate::themes::Library::load(saved.paragraph_size);
+        let mut themes = crate::themes::Library::load(saved.paragraph_size);
+        // Without a document to open, the default theme (a document may name its own).
+        if path.is_none() {
+            themes.use_default();
+        }
         let close_guard = Rc::new(CloseGuard {
             settings: std::cell::RefCell::new(saved.clone()),
             ..CloseGuard::default()
@@ -870,7 +929,11 @@ impl Component for Editor {
             pandoc_copied: false,
             exporting: None,
             printing: None,
+            import_request: None,
+            importing: None,
+            import_folder: None,
             theme_name: themes.active().name,
+            document_theme_choice: None,
             themes_saved: std::cell::RefCell::new(themes.clone()),
             themes,
             theme_style_open: None,
@@ -904,6 +967,7 @@ impl Component for Editor {
                 heading_styles: saved.heading_styles,
                 document_editor: saved.document_editor,
                 unsaved_badge: saved.unsaved_badge,
+                ask_document_theme: !saved.no_document_theme_warning,
                 cursor_space: saved
                     .cursor_space
                     .filter(|space| CURSOR_SPACES.iter().any(|&(_, s)| s == *space))
@@ -912,6 +976,7 @@ impl Component for Editor {
             settings: None,
             // Settings › Options › Always show the Document Editor.
             show_navigation: saved.document_editor,
+            show_syntax: false,
             navigation_width: saved.explorer_width.unwrap_or(340.0),
             resizing: None,
             splitter: ElementRef::new(),
@@ -925,6 +990,8 @@ impl Component for Editor {
             page_watched: false,
             caret: None,
             explorer_tab: ExplorerTab::Headings,
+            accessibility: None,
+            last_accessibility_check: 0,
             query: String::new(),
             replacement: String::new(),
             match_case: false,
@@ -1124,15 +1191,22 @@ impl Editor {
                 }
             }
             Msg::RawProperties(text) => {
-                // The dictionary is not in the text box, whose lines end in carriage returns.
+                // The dictionary and the theme are not in the text box, whose lines end in
+                // carriage returns.
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 if let Properties::Raw(yaml) = &mut self.properties
-                    && text != dictionary::without(yaml)
+                    && text != document_theme::shown(yaml)
                 {
-                    *yaml = dictionary::put_back(&text, yaml);
+                    *yaml = document_theme::restore(&text, yaml);
                     self.dirty = true;
                 }
             }
+            Msg::DocumentTheme(index) => {
+                if index.is_some() {
+                    self.document_theme_choice = index;
+                }
+            }
+            Msg::ApplyDocumentTheme => self.apply_document_theme_choice(),
             Msg::DialogField(index, text) => {
                 if let Some(field) = self.dialog.as_mut().and_then(|d| d.fields.get_mut(index)) {
                     *field = text;
@@ -1179,6 +1253,7 @@ impl Editor {
             Msg::PdfView(view) => self.pdf_view(view, context),
             Msg::PdfLoaded(loaded) => self.pdf_loaded(loaded, context),
             Msg::Exported(target, result) => self.exported(target, result),
+            Msg::Imported(source, found, result) => self.imported(source, found, result),
             Msg::CheckPandoc => self.check_pandoc(context),
             Msg::PandocChecked(check, found) => self.pandoc_checked(check, found),
             Msg::ChoosePandoc => self.choose_pandoc(context),
@@ -1220,6 +1295,8 @@ impl Editor {
                 }
             }
             Msg::UnsavedBadge(on) => self.options.unsaved_badge = on,
+            Msg::AskDocumentTheme(on) => self.options.ask_document_theme = on,
+            Msg::DefaultTextTheme(index) => self.choose_default_text_theme(index),
             Msg::HideSavedTag => self.saved_tag = None,
             Msg::CursorSpace(index) => {
                 if let Some(&(_, space)) = index.and_then(|index| CURSOR_SPACES.get(index)) {
@@ -1308,11 +1385,13 @@ impl Editor {
                     "Find" => ExplorerTab::Find,
                     "Replace" => ExplorerTab::Replace,
                     "Spelling" => ExplorerTab::Spelling,
+                    "Accessibility" => ExplorerTab::Accessibility,
                     _ => ExplorerTab::Headings,
                 };
                 match self.explorer_tab {
                     ExplorerTab::Find | ExplorerTab::Replace => self.focus_search += 1,
                     ExplorerTab::Spelling => self.open_spelling(),
+                    ExplorerTab::Accessibility => self.open_accessibility(),
                     ExplorerTab::Headings => {}
                 }
             }
@@ -1336,6 +1415,30 @@ impl Editor {
             Msg::WholeWords(on) => {
                 self.whole_words = on;
                 self.run_search();
+            }
+            Msg::AccessibilityCheck => self.check_accessibility(),
+            Msg::AccessibilityGoTo(index) => {
+                let issue = self.accessibility.as_ref().and_then(|issues| issues.get(index));
+                if let Some((from, to)) = issue.and_then(|issue| issue.place) {
+                    self.select(from, to, 0.33);
+                }
+            }
+            Msg::AccessibilityFix(index) => {
+                let issue = self.accessibility.as_ref().and_then(|issues| issues.get(index));
+                match issue.and_then(|issue| issue.fix.clone()) {
+                    // Positions in the visual page: the Markdown view has none to edit.
+                    Some(Fix::EditPicture(pos, attributes)) if self.mode == Mode::Visual => {
+                        let media = Media { attributes };
+                        self.dialog = Some(Dialog {
+                            kind: DialogKind::EditMedia(pos),
+                            fields: vec![media.source().to_string(), media.alt_text().to_string()],
+                        });
+                        self.pending_media = Some(media);
+                    }
+                    Some(Fix::EditPicture(..)) | None => {}
+                    Some(Fix::ThemeManager) => self.run(Command::ThemeManager),
+                    Some(Fix::Properties) => self.run(Command::Properties),
+                }
             }
             Msg::SpellGoTo(index) => {
                 if let Some(issue) = self.spelling.get(index).cloned() {
@@ -1425,6 +1528,7 @@ impl Editor {
         self.color_caption_buttons();
         self.update_saved_tag(context);
         self.start_cloud(context);
+        self.start_import(context);
         self.sync_page();
         self.close_guard.dirty.set(self.dirty);
         self.remember_choices();
@@ -1593,6 +1697,10 @@ impl Editor {
                     }
                 }
                 self.check_spelling();
+                // The list follows the page while it is on screen.
+                if self.accessibility_shown() {
+                    self.check_accessibility();
+                }
             }
             // The page's menu was open: "Add to dictionary" may have been chosen.
             "respell" => {
@@ -1724,7 +1832,13 @@ impl Editor {
                     self.page.post(json!({ "type": "visual" }));
                 } else {
                     let document = parse(&markdown);
+                    // A theme named in the front matter while in the Markdown view.
+                    let before = document_theme::name(&self.properties);
                     self.properties = document.properties.clone();
+                    if document_theme::name(&self.properties) != before {
+                        self.document_theme_choice = None;
+                        self.apply_document_theme();
+                    }
                     self.page.post(json!({
                         "type": "load",
                         "doc": bridge::to_pm(&document),
@@ -1748,6 +1862,25 @@ impl Editor {
                     let recheck = std::mem::take(&mut self.spelling_recheck);
                     let afresh = self.spelling_afresh || recheck;
                     self.spell_round(std::sync::Arc::new(blocks), afresh, context);
+                }
+            }
+            Purpose::Accessibility => {
+                // If another request was sent since, its reply is the one to show.
+                if id == self.last_accessibility_check {
+                    let theme = self.themes.active();
+                    let (parts, has_title) = match message["markdown"].as_str() {
+                        Some(markdown) => (
+                            crate::markdown::structure(markdown),
+                            crate::markdown::about(markdown).title.is_some(),
+                        ),
+                        None => (
+                            crate::accessibility::page_parts(&message["parts"]),
+                            crate::accessibility::has_title(&self.properties),
+                        ),
+                    };
+                    let issues = crate::accessibility::check(&parts, has_title, &theme);
+                    crate::log::log!("accessibility: {} parts, {} issues", parts.len(), issues.len());
+                    self.accessibility = Some(Rc::new(issues));
                 }
             }
             Purpose::AddToDictionary(word) => match self.mode {
@@ -1819,6 +1952,7 @@ impl Editor {
             heading_styles: self.options.heading_styles,
             document_editor: self.options.document_editor,
             unsaved_badge: self.options.unsaved_badge,
+            no_document_theme_warning: !self.options.ask_document_theme,
             cursor_space: Some(self.options.cursor_space),
             // No longer chosen here (the text theme has it), but kept as it was for builds of
             // the app from before themes.
@@ -1912,6 +2046,8 @@ impl Editor {
     /// Replaces the page with `document`.
     fn load(&mut self, document: Document) {
         self.properties = document.properties.clone();
+        self.document_theme_choice = None;
+        self.apply_document_theme();
         self.mode = Mode::Visual;
         self.source_snapshot = None;
         self.selection = SelectionState::default();
@@ -1938,6 +2074,7 @@ impl Editor {
         match command {
             Command::New => self.new_window(),
             Command::Open => self.confirm_discard(Pending::Open),
+            Command::Import => self.confirm_discard(Pending::Import),
             Command::OpenRecent(index) => {
                 if let Some(path) = self.recent.get(index).cloned() {
                     self.confirm_discard(Pending::OpenFile(path));
@@ -2014,11 +2151,17 @@ impl Editor {
                     match tab {
                         ExplorerTab::Find | ExplorerTab::Replace => self.focus_search += 1,
                         ExplorerTab::Spelling => self.open_spelling(),
+                        ExplorerTab::Accessibility => self.open_accessibility(),
                         ExplorerTab::Headings => {}
                     }
                 }
             }
             Command::ToggleNavigation => self.show_navigation = !self.show_navigation,
+            Command::ToggleSyntax => {
+                if self.mode == Mode::Source {
+                    self.show_syntax = !self.show_syntax;
+                }
+            }
             Command::Link => self.open_dialog(DialogKind::Link),
             Command::PageLink => self.open_dialog(DialogKind::PageLink),
             Command::Insert(Insert::Image) => self.open_dialog(DialogKind::Image),
@@ -2118,7 +2261,9 @@ impl Editor {
             | DialogKind::Dictionary
             | DialogKind::PandocMissing(_)
             | DialogKind::Exported(_)
-            | DialogKind::DeleteTheme(_) => Vec::new(),
+            | DialogKind::Imported(_)
+            | DialogKind::DeleteTheme(_)
+            | DialogKind::ApplyDocumentTheme(_) => Vec::new(),
         };
         self.dialog = Some(Dialog { kind, fields });
     }
@@ -2144,6 +2289,14 @@ impl Editor {
             DialogKind::DeleteTheme(name) => {
                 if result == ContentDialogResult::Primary {
                     self.delete_text_theme(&name);
+                }
+            }
+            DialogKind::ApplyDocumentTheme(name) => {
+                if result == ContentDialogResult::Primary {
+                    if field(0) == "1" {
+                        self.options.ask_document_theme = false;
+                    }
+                    self.set_document_theme(name);
                 }
             }
             // Over Settings: the page is not there to take the focus.
@@ -2196,6 +2349,7 @@ impl Editor {
                     "attrs": { "attributes": attributes },
                 }));
             }
+            DialogKind::Imported(_) => self.focus_page(),
             DialogKind::Rename => {
                 self.rename(&field(0));
                 self.focus_page();
@@ -2283,6 +2437,7 @@ impl Editor {
                 }
             }
             Pending::OpenFile(path) => self.open_path(path),
+            Pending::Import => self.pick_import_file(),
             Pending::Cloud(action) => {
                 if self.synced {
                     self.cloud_request = Some(action);
@@ -2355,11 +2510,17 @@ impl Editor {
                     || suggested_name(&self.headings),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let picked = file_dialog()
+                let mut dialog = file_dialog()
                     .set_title("Save Knowledge Base page")
                     .set_file_name(name)
-                    .add_filter("Markdown", &["md"])
-                    .save_file();
+                    .add_filter("Markdown", &["md"]);
+                // An imported page goes beside its Word document at first, where its pictures are.
+                if self.path.is_none()
+                    && let Some(folder) = &self.import_folder
+                {
+                    dialog = dialog.set_directory(folder);
+                }
+                let picked = dialog.save_file();
                 match picked {
                     Some(path) => path,
                     None => return,
@@ -2489,10 +2650,11 @@ impl Editor {
                     }
                     self.set_heading_level((level > 0).then_some(level));
                 }
-                // KB_SELF_TEST_EXPORT: export to this .docx, .html or .pdf file before saving.
+                // KB_SELF_TEST_EXPORT: export to this .docx, .odt, .html or .pdf file before saving.
                 match std::env::var_os("KB_SELF_TEST_EXPORT").map(PathBuf::from) {
                     Some(target) => {
                         let format = match target.extension().and_then(|end| end.to_str()) {
+                            Some("odt") => ExportFormat::OpenDocument,
                             Some("html") => ExportFormat::Html,
                             Some("pdf") => ExportFormat::Pdf,
                             _ => ExportFormat::Word,
@@ -2977,6 +3139,23 @@ impl Editor {
     }
 
     /// The Spelling tab was opened: checks the whole page, with no results until then.
+    /// The Accessibility tab was opened: checks the page, with no results until then.
+    fn open_accessibility(&mut self) {
+        self.accessibility = None;
+        self.check_accessibility();
+    }
+
+    /// Asks the page for its parts, to check them for accessibility.
+    fn check_accessibility(&mut self) {
+        self.last_accessibility_check = self.next_request;
+        self.request(Purpose::Accessibility, "accessibility");
+    }
+
+    /// Whether the Accessibility pane is on screen.
+    fn accessibility_shown(&self) -> bool {
+        self.show_navigation && self.explorer_tab == ExplorerTab::Accessibility
+    }
+
     fn open_spelling(&mut self) {
         self.spelling_afresh = true;
         self.spelling_all.clear();
